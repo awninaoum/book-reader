@@ -5,7 +5,7 @@
 const DB_NAME = 'book-reader';
 const DB_VERSION = 1;
 const PDF_STORE = 'pdfs';
-// Reserved for step two (notes): handwriting pictures and voice recordings.
+// Notes: handwriting pictures and voice recordings, kept by note id.
 const NOTES_MEDIA_STORE = 'notes-media';
 
 let dbPromise = null;
@@ -53,6 +53,23 @@ export function deletePdf(id) {
 
 export function listSavedIds() {
   return tx(PDF_STORE, 'readonly', (s) => s.getAllKeys()).then((keys) => new Set(keys || []));
+}
+
+// ---- note pictures and recordings ----
+
+export function saveMedia(noteId, blob, mime) {
+  return tx(NOTES_MEDIA_STORE, 'readwrite', (st) => {
+    st.put({ id: noteId, blob, mime: mime || blob.type, savedAt: Date.now() });
+    return undefined;
+  });
+}
+
+export function getMedia(noteId) {
+  return tx(NOTES_MEDIA_STORE, 'readonly', (st) => st.get(noteId)).then((rec) => rec || null);
+}
+
+export function deleteMedia(noteId) {
+  return tx(NOTES_MEDIA_STORE, 'readwrite', (st) => { st.delete(noteId); return undefined; });
 }
 
 // Ask the browser not to clear saved books when the phone is low on space.

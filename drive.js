@@ -1,8 +1,9 @@
 // Talks to Google: sign-in (Google Identity Services, in the browser) and the
-// Drive API. The app only reads your Books folder; the one thing it writes is a
-// small hidden progress file in the app's own private Drive space.
+// Drive API. The app only reads your Books folder. It writes two things:
+// a small hidden progress file in the app's own private Drive space, and the
+// visible "Book notes" folder with your notes (it can only touch files it made).
 
-import { CLIENT_ID, SCOPES, BOOKS_FOLDER_ID, PROGRESS_FILE_NAME, LOOSE_GROUP_NAME } from './config.js';
+import { CLIENT_ID, SCOPES, SCOPE_VERSION, BOOKS_FOLDER_ID, PROGRESS_FILE_NAME, LOOSE_GROUP_NAME, NOTES_FOLDER_NAME } from './config.js';
 import { readJson, writeJson } from './storage.js';
 
 const API = 'https://www.googleapis.com/drive/v3';
@@ -12,6 +13,8 @@ const PROGRESS_ID_KEY = 'bookreader.progressFileId';
 const FOLDER = 'application/vnd.google-apps.folder';
 const SHORTCUT = 'application/vnd.google-apps.shortcut';
 const PDF = 'application/pdf';
+const SCOPE_KEY = 'bookreader.scopeVersion';
+const NOTE_FOLDERS_KEY = 'bookreader.noteFolders'; // { root, books: { bookId: folderId }, takeaways: { bookId: fileId } }
 
 export class AuthNeeded extends Error {
   constructor(msg = 'Please connect to Google Drive') { super(msg); this.name = 'AuthNeeded'; }
@@ -21,8 +24,20 @@ let tokenClient = null;
 let token = readJson(TOKEN_KEY, null); // { value, expiresAt }
 let pending = null; // { resolve, reject } while a sign-in window is open
 
+// A sign-in from an older version (before notes) lacks the notes permission,
+// so it no longer counts: the app asks you to tap Connect once more.
+function hasAllScopes(t) {
+  const granted = String((t && t.scope) || '').split(/\s+/);
+  return SCOPES.split(' ').every((s) => granted.includes(s));
+}
+
 function tokenValid() {
-  return !!(token && token.value && token.expiresAt - Date.now() > 60 * 1000);
+  return !!(token && token.value && token.expiresAt - Date.now() > 60 * 1000 && hasAllScopes(token));
+}
+
+// True when you signed in before, but with an older version that had no notes.
+export function needsNewPermission() {
+  return !!readJson('bookreader.signedInBefore', false) && readJson(SCOPE_KEY, 1) < SCOPE_VERSION;
 }
 
 function waitForGis(timeoutMs = 8000) {
@@ -45,12 +60,17 @@ function setupClient() {
       const p = pending; pending = null;
       if (resp.error) { p && p.reject(new Error(resp.error_description || resp.error)); return; }
       if (!google.accounts.oauth2.hasGrantedAllScopes(resp, ...SCOPES.split(' '))) {
-        p && p.reject(new Error('Please allow both permissions so the app can read your Books folder and save your pages.'));
+        p && p.reject(new Error('Please tick all the permissions: reading your books, keeping your pages, and keeping your notes in the Book notes folder.'));
         return;
       }
-      token = { value: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000 };
+      token = {
+        value: resp.access_token,
+        expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000,
+        scope: resp.scope || SCOPES,
+      };
       writeJson(TOKEN_KEY, token);
       writeJson('bookreader.signedInBefore', true);
+      writeJson(SCOPE_KEY, SCOPE_VERSION);
       p && p.resolve(token.value);
     },
     error_callback: (err) => {
@@ -85,7 +105,8 @@ export const driveSource = {
     }
     return new Promise((resolve, reject) => {
       pending = { resolve, reject };
-      tokenClient.requestAccessToken({ prompt: this.hasSignedInBefore() ? '' : 'consent' });
+      const ask = !this.hasSignedInBefore() || needsNewPermission();
+      tokenClient.requestAccessToken({ prompt: ask ? 'consent' : '' });
     });
   },
 
@@ -97,6 +118,8 @@ export const driveSource = {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem('bookreader.signedInBefore');
   },
+
+  needsNewPermission,
 
   async listBooks() {
     const books = [];
@@ -160,6 +183,79 @@ export const driveSource = {
     });
     writeJson(PROGRESS_ID_KEY, created.id);
   },
+
+  // ---- the visible "Book notes" folder ----
+
+  // The folder for one book's notes (made the first time it is needed).
+  async ensureNotesFolder(bookId, bookName) {
+    const cache = noteFolders();
+    if (cache.books[bookId] && (await stillThere(cache.books[bookId]))) return cache.books[bookId];
+    const root = await ensureNotesRoot();
+    let id = await findOne(`mimeType = '${FOLDER}' and appProperties has { key='bookId' and value='${q(bookId)}' }`);
+    if (!id) id = await createFolder(cleanName(bookName) || 'Book', root, { bookId });
+    const c = noteFolders();
+    c.books[bookId] = id;
+    writeJson(NOTE_FOLDERS_KEY, c);
+    verified.add(id);
+    return id;
+  },
+
+  knownNotesFolder(bookId) {
+    return noteFolders().books[bookId] || null;
+  },
+
+  folderLink(folderId) {
+    return `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`;
+  },
+
+  async uploadNoteFile(folderId, name, blob, mime, noteId) {
+    return uploadNew({ name, parents: [folderId], mimeType: mime, appProperties: { noteId } }, blob, mime);
+  },
+
+  async downloadNoteFile(fileId) {
+    const res = await api(`${API}/files/${encodeURIComponent(fileId)}?alt=media`, {}, true);
+    return res.blob();
+  },
+
+  // Deleted notes: their picture or recording goes to the bin in Drive (kept there 30 days).
+  async trashNoteFile(fileId) {
+    try {
+      await api(`${API}/files/${encodeURIComponent(fileId)}?fields=id`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }),
+      });
+    } catch (err) {
+      if (err.status !== 404 && err.status !== 403) throw err; // already gone
+    }
+  },
+
+  // One readable file per book with all its notes, rewritten when notes change.
+  async writeTakeaways(folderId, bookId, bookName, text) {
+    const name = `Takeaways - ${cleanName(bookName) || 'Book'}.txt`;
+    const mime = 'text/plain';
+    const c = noteFolders();
+    let id = c.takeaways[bookId] || null;
+    if (id && !(await stillThere(id))) id = null;
+    if (!id) id = await findOne(`appProperties has { key='takeawaysFor' and value='${q(bookId)}' }`);
+    const blob = new Blob([text], { type: `${mime}; charset=utf-8` });
+    if (id) {
+      try {
+        await api(`${UPLOAD}/files/${encodeURIComponent(id)}?uploadType=media&fields=id`, {
+          method: 'PATCH', headers: { 'Content-Type': `${mime}; charset=utf-8` }, body: blob,
+        });
+      } catch (err) {
+        if (err.status !== 404) throw err;
+        id = null;
+      }
+    }
+    if (!id) {
+      id = await uploadNew({ name, parents: [folderId], mimeType: mime, appProperties: { takeawaysFor: bookId } }, blob, mime);
+    }
+    const c2 = noteFolders();
+    c2.takeaways[bookId] = id;
+    writeJson(NOTE_FOLDERS_KEY, c2);
+    verified.add(id);
+    return id;
+  },
 };
 
 // ---- helpers ----
@@ -179,6 +275,77 @@ async function api(url, opts = {}, raw = false) {
     throw err;
   }
   return raw ? res : res.json();
+}
+
+// ---- helpers for the Book notes folder ----
+
+const verified = new Set(); // ids checked this session (still there, not in the bin)
+
+function noteFolders() {
+  const c = readJson(NOTE_FOLDERS_KEY, null) || {};
+  return { root: c.root || null, books: c.books || {}, takeaways: c.takeaways || {} };
+}
+
+function q(s) {
+  return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function cleanName(s) {
+  return String(s || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+async function stillThere(id) {
+  if (verified.has(id)) return true;
+  try {
+    const f = await api(`${API}/files/${encodeURIComponent(id)}?fields=id,trashed`);
+    if (f.trashed) return false;
+    verified.add(id);
+    return true;
+  } catch (err) {
+    if (err.status === 404) return false;
+    throw err;
+  }
+}
+
+async function findOne(query) {
+  const qs = encodeURIComponent(`${query} and trashed = false`);
+  const j = await api(`${API}/files?q=${qs}&fields=files(id)&orderBy=createdTime&pageSize=10`);
+  return j.files && j.files[0] ? j.files[0].id : null;
+}
+
+async function createFolder(name, parent, appProperties) {
+  const meta = { name, mimeType: FOLDER, appProperties };
+  if (parent) meta.parents = [parent];
+  const f = await api(`${API}/files?fields=id`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta),
+  });
+  return f.id;
+}
+
+async function ensureNotesRoot() {
+  const c = noteFolders();
+  if (c.root && (await stillThere(c.root))) return c.root;
+  let id = await findOne(`mimeType = '${FOLDER}' and appProperties has { key='bookReader' and value='notesRoot' }`);
+  if (!id) id = await createFolder(NOTES_FOLDER_NAME, null, { bookReader: 'notesRoot' });
+  const fresh = { root: id, books: {}, takeaways: {} }; // a new root means the old book folders are gone
+  if (c.root === id) { fresh.books = c.books; fresh.takeaways = c.takeaways; }
+  writeJson(NOTE_FOLDERS_KEY, fresh);
+  verified.add(id);
+  return id;
+}
+
+async function uploadNew(meta, blob, mime) {
+  const boundary = 'b' + Math.random().toString(36).slice(2);
+  const body = new Blob([
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
+    `--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`,
+    blob,
+    `\r\n--${boundary}--`,
+  ]);
+  const created = await api(`${UPLOAD}/files?uploadType=multipart&fields=id`, {
+    method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body,
+  });
+  return created.id;
 }
 
 async function findProgressFile() {

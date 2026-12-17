@@ -1,6 +1,6 @@
 // Keeps the app working without internet.
 // When you change any file, raise CACHE here AND APP_VERSION in config.js (same number).
-const CACHE = 'books-v2';
+const CACHE = 'books-v3';
 
 const PRECACHE = [
   './',

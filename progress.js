@@ -8,8 +8,11 @@ import { readJson, writeJson } from './storage.js';
 // {
 //   version: 1,
 //   books: { [bookId]: { name, page, pages, done, doneAt, startedAt, lastOpened, updatedAt } },
-//   notes: {}   // reserved for step two (notes per book); kept as-is for now
+//   notes: { [bookId]: { [noteId]: { id, page, type: 'text'|'ink'|'voice', text, mime, seconds,
+//                                    mediaFileId, mediaTrashed, deleted, createdAt, updatedAt } } }
 // }
+// A handwriting picture or voice clip is kept on the device (storage.js) and
+// copied to the Book notes folder in Drive; mediaFileId is its Drive file.
 
 export function emptyProgress() {
   return { version: 1, books: {}, notes: {} };
@@ -19,9 +22,46 @@ function normalise(data) {
   const p = emptyProgress();
   if (data && typeof data === 'object') {
     if (data.books && typeof data.books === 'object') p.books = { ...data.books };
-    if (data.notes && typeof data.notes === 'object') p.notes = { ...data.notes };
+    if (data.notes && typeof data.notes === 'object') {
+      for (const [bookId, list] of Object.entries(data.notes)) {
+        const byId = {};
+        const items = Array.isArray(list) ? list : Object.values(list || {});
+        for (const n of items) if (n && n.id) byId[n.id] = n;
+        p.notes[bookId] = byId;
+      }
+    }
   }
   return p;
+}
+
+// For each note, the copy that was changed last wins. A Drive file id found on
+// either side is kept, so a picture uploaded by one device is never lost.
+function mergeNotes(A, B) {
+  const out = {};
+  const books = new Set([...Object.keys(A), ...Object.keys(B)]);
+  for (const bookId of books) {
+    const a = A[bookId] || {};
+    const b = B[bookId] || {};
+    const merged = {};
+    for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      const x = a[id];
+      const y = b[id];
+      if (!x) { merged[id] = y; continue; }
+      if (!y) { merged[id] = x; continue; }
+      const win = (y.updatedAt || 0) > (x.updatedAt || 0) ? y : x;
+      const other = win === x ? y : x;
+      merged[id] = { ...win };
+      if (!merged[id].mediaFileId && other.mediaFileId) merged[id].mediaFileId = other.mediaFileId;
+      if (other.deleted && !win.deleted && (other.updatedAt || 0) === (win.updatedAt || 0)) merged[id].deleted = true;
+      if (other.mediaTrashed) merged[id].mediaTrashed = true;
+    }
+    out[bookId] = merged;
+  }
+  return out;
+}
+
+export function newNoteId() {
+  return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
 // Join two copies (this device and Drive). For each book, the copy that was
@@ -38,8 +78,7 @@ export function mergeProgress(a, b) {
     else if (!y) out.books[id] = x;
     else out.books[id] = (y.updatedAt || 0) > (x.updatedAt || 0) ? y : x;
   }
-  // Notes (step two) will need their own merge; until then keep both sides.
-  out.notes = { ...B.notes, ...A.notes };
+  out.notes = mergeNotes(A.notes, B.notes);
   return out;
 }
 
@@ -48,10 +87,11 @@ export function sameProgress(a, b) {
 }
 
 export class ProgressStore {
-  constructor(storageKey, source, onChange) {
+  constructor(storageKey, source, onChange, afterSync) {
     this.key = storageKey;
     this.source = source; // has isConnected(), loadRemoteProgress(), saveRemoteProgress(data)
     this.onChange = onChange || (() => {});
+    this.afterSync = afterSync || (() => {});
     this.data = normalise(readJson(storageKey, null));
     this.dirty = !!readJson(`${storageKey}.dirty`, false);
     this.syncTimer = null;
@@ -74,16 +114,57 @@ export class ProgressStore {
     writeJson(`${this.key}.dirty`, this.dirty);
   }
 
-  update(bookId, changes) {
-    const now = Date.now();
-    const old = this.data.books[bookId] || { page: 1, pages: 0, done: false, startedAt: now };
-    this.data.books[bookId] = { ...old, ...changes, updatedAt: now };
+  _changed() {
     this.dirty = true;
     this.changeCount += 1;
     this._saveLocal();
     this.onChange();
     this.scheduleSync();
+  }
+
+  update(bookId, changes) {
+    const now = Date.now();
+    const old = this.data.books[bookId] || { page: 1, pages: 0, done: false, startedAt: now };
+    this.data.books[bookId] = { ...old, ...changes, updatedAt: now };
+    this._changed();
     return this.data.books[bookId];
+  }
+
+  // ---- notes ----
+
+  // The notes of one book that are not deleted, in page order.
+  notes(bookId) {
+    return Object.values(this.data.notes[bookId] || {})
+      .filter((n) => !n.deleted)
+      .sort((a, b) => (a.page - b.page) || (a.createdAt - b.createdAt));
+  }
+
+  noteCount(bookId) {
+    return this.notes(bookId).length;
+  }
+
+  allNotes() {
+    return this.data.notes;
+  }
+
+  getNote(bookId, id) {
+    return (this.data.notes[bookId] || {})[id] || null;
+  }
+
+  // Adds a new note, or changes one (pass the fields that change).
+  saveNote(bookId, note) {
+    const now = Date.now();
+    if (!this.data.notes[bookId]) this.data.notes[bookId] = {};
+    const old = this.data.notes[bookId][note.id] || { createdAt: now };
+    this.data.notes[bookId][note.id] = { ...old, ...note, updatedAt: Math.max(now, (old.updatedAt || 0) + 1) };
+    this._changed();
+    return this.data.notes[bookId][note.id];
+  }
+
+  deleteNote(bookId, id) {
+    const n = this.getNote(bookId, id);
+    if (!n) return;
+    this.saveNote(bookId, { id, deleted: true, text: '' });
   }
 
   setPage(bookId, page, pages, name) {
@@ -126,6 +207,7 @@ export class ProgressStore {
         writeJson(`${this.key}.syncedAt`, this.lastSyncedAt);
         this._saveLocal();
         if (localChanged) this.onChange();
+        setTimeout(() => this.afterSync(), 0);
         return true;
       } catch (err) {
         this.lastError = err;

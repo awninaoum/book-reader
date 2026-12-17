@@ -24,7 +24,12 @@ export function sampleProgress() {
       'demo-pm': { name: 'Project Management Notes (sample)', page: 4, pages: 16, done: false, startedAt: now - 9 * day, lastOpened: now - 3 * day, updatedAt: now - 3 * day },
       'demo-habits': { name: 'Small Daily Habits (sample)', page: 12, pages: 12, done: true, doneAt: now - 6 * day, startedAt: now - 20 * day, lastOpened: now - 6 * day, updatedAt: now - 6 * day },
     },
-    notes: {},
+    notes: {
+      'demo-pumps': {
+        ndemo1: { id: 'ndemo1', page: 3, type: 'text', text: 'Check the NPSH margin before blaming the pump for cavitation.', createdAt: now - 4 * day, updatedAt: now - 4 * day },
+        ndemo2: { id: 'ndemo2', page: 7, type: 'text', text: 'Good table of seal failure causes. Use it for the next RCFA.', createdAt: now - 2 * day, updatedAt: now - 2 * day },
+      },
+    },
   };
 }
 
@@ -52,4 +57,30 @@ export const demoSource = {
   // In sample mode the "Drive copy" is just kept here in memory.
   async loadRemoteProgress() { return this._remote || null; },
   async saveRemoteProgress(data) { this._remote = JSON.parse(JSON.stringify(data)); },
+
+  // A pretend "Book notes" folder, also kept in memory.
+  _folders: {},
+  _files: {},
+  _takeaways: {},
+  knownNotesFolder(bookId) { return this._folders[bookId] || null; },
+  folderLink() { return '#'; },
+  async ensureNotesFolder(bookId) {
+    if (!this._folders[bookId]) this._folders[bookId] = `demo-folder-${bookId}`;
+    return this._folders[bookId];
+  },
+  async uploadNoteFile(folderId, name, blob, mime, noteId) {
+    const id = `demo-file-${noteId}`;
+    this._files[id] = { name, blob, folderId };
+    return id;
+  },
+  async downloadNoteFile(fileId) {
+    const f = this._files[fileId];
+    if (!f) throw new Error('Sample file is missing');
+    return f.blob;
+  },
+  async trashNoteFile(fileId) { delete this._files[fileId]; },
+  async writeTakeaways(folderId, bookId, bookName, text) {
+    this._takeaways[bookId] = text;
+    return `demo-takeaways-${bookId}`;
+  },
 };

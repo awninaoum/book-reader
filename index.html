@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1f4e5f">
   <title>My Books</title>
-  <meta name="claude:search" content="A personal book reading app. It lists PDF books from a Google Drive folder grouped by subject, opens each book at the page where reading stopped, and keeps a Done list. It works offline like a phone app, with a teal top bar, white cards and a page-by-page PDF reader.">
+  <meta name="claude:search" content="A personal book reading app. It keeps a reading list chosen from PDF books in a Google Drive folder, opens each book at the page where reading stopped, keeps a Done list, and holds typed, handwritten and voice notes per book on a Takeaways page. It works offline like a phone app, with a teal top bar, white cards and a page-by-page PDF reader.">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -37,13 +37,51 @@
         <input id="search" type="search" placeholder="Search your books" autocomplete="off">
       </div>
 
-      <h2 class="section-title">Reading list</h2>
+      <div class="section-head">
+        <h2 class="section-title">My reading list</h2>
+        <button id="add-books" class="btn small" type="button">+ Add books</button>
+      </div>
       <div id="reading-list"></div>
 
       <h2 class="section-title" id="done-title">Done</h2>
       <div id="done-list"></div>
 
       <footer class="foot" id="foot"></footer>
+    </div>
+  </section>
+
+  <!-- Screen: Add books (the whole Books folder) -->
+  <section id="browse" class="screen" hidden>
+    <header class="topbar">
+      <button id="browse-back" class="icon-btn" type="button" aria-label="Back to my books" title="Back to my books">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+      </button>
+      <h1>Add books</h1>
+    </header>
+    <div class="wrap">
+      <p class="hint">All the PDF books in your Books folder in Google Drive. Tap <b>Add</b> to put a book on your reading list.</p>
+      <div class="search">
+        <input id="browse-search" type="search" placeholder="Search the Books folder" autocomplete="off">
+      </div>
+      <div id="browse-list"></div>
+    </div>
+  </section>
+
+  <!-- Screen: Takeaways (the notes of one book) -->
+  <section id="notes-screen" class="screen" hidden>
+    <header class="topbar">
+      <button id="notes-back" class="icon-btn" type="button" aria-label="Back" title="Back">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+      </button>
+      <div class="head-text">
+        <h1>Takeaways</h1>
+        <div id="notes-book" class="head-sub"></div>
+      </div>
+    </header>
+    <div class="wrap">
+      <div id="notes-info" class="sync-line"></div>
+      <button id="notes-open-book" class="btn wide" type="button">Open the book</button>
+      <div id="notes-list"></div>
     </div>
   </section>
 
@@ -54,10 +92,10 @@
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
       </button>
       <div id="reader-title" class="reader-title"></div>
-      <!-- Step two: the notes button will go here -->
       <div id="notes-slot"></div>
       <button id="zoom-out" class="icon-btn small" type="button" aria-label="Smaller" title="Smaller">−</button>
       <button id="zoom-in" class="icon-btn small" type="button" aria-label="Bigger" title="Bigger">+</button>
+      <button id="reader-more" class="icon-btn small" type="button" aria-label="More options for this book" title="More options">⋯</button>
     </header>
 
     <div id="page-scroller" class="page-scroller">
@@ -66,6 +104,7 @@
     </div>
 
     <footer class="reader-foot">
+      <button id="back-to-place" class="place-chip" type="button" hidden></button>
       <div class="reader-nav">
         <button id="prev" class="nav-btn" type="button" aria-label="Previous page">‹ Prev</button>
         <button id="page-info" class="page-info" type="button" title="Tap to go to a page">Page – of –</button>
@@ -82,6 +121,27 @@
       <div id="sheet-actions" class="sheet-actions"></div>
       <button id="sheet-close" class="btn ghost wide" type="button">Close</button>
     </div>
+  </div>
+
+  <!-- Adding or changing a note -->
+  <div id="note-sheet" class="sheet" hidden>
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="note-sheet-title">
+      <div id="note-sheet-title" class="sheet-title"></div>
+      <div id="note-sheet-body" class="sheet-actions"></div>
+    </div>
+  </div>
+
+  <!-- Writing pad for handwritten notes -->
+  <div id="ink-pad" class="ink-pad" hidden>
+    <div class="ink-bar">
+      <button id="ink-cancel" class="btn ghost" type="button">Cancel</button>
+      <div id="ink-title" class="ink-title"></div>
+      <button id="ink-undo" class="btn ghost" type="button" title="Take back the last line">Undo</button>
+      <button id="ink-clear" class="btn ghost" type="button">Clear</button>
+      <button id="ink-save" class="btn" type="button">Save</button>
+    </div>
+    <canvas id="ink-canvas" class="ink-canvas"></canvas>
+    <div class="ink-hint">Write with your finger. Only the written part is saved.</div>
   </div>
 
   <div id="toast" class="toast" role="status" hidden></div>
