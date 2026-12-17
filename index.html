@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f4e5f">
+  <title>My Books</title>
+  <meta name="claude:search" content="A personal book reading app. It lists PDF books from a Google Drive folder grouped by subject, opens each book at the page where reading stopped, and keeps a Done list. It works offline like a phone app, with a teal top bar, white cards and a page-by-page PDF reader.">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Screen 1: My books -->
+  <section id="home" class="screen">
+    <header class="topbar">
+      <h1>My books</h1>
+      <button id="refresh" class="icon-btn" type="button" aria-label="Refresh the book list" title="Refresh the book list">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+      </button>
+    </header>
+
+    <div class="wrap">
+      <div id="demo-banner" class="banner" hidden>
+        Preview with sample books. Google sign-in works once the app is online at its own address.
+      </div>
+      <div id="connect-banner" class="banner action" hidden>
+        <span id="connect-text">Connect to Google Drive to see your Books folder.</span>
+        <button id="connect-btn" class="btn" type="button">Connect</button>
+      </div>
+      <div id="sync-line" class="sync-line" aria-live="polite"></div>
+
+      <div id="continue"></div>
+
+      <div class="search">
+        <input id="search" type="search" placeholder="Search your books" autocomplete="off">
+      </div>
+
+      <h2 class="section-title">Reading list</h2>
+      <div id="reading-list"></div>
+
+      <h2 class="section-title" id="done-title">Done</h2>
+      <div id="done-list"></div>
+
+      <footer class="foot" id="foot"></footer>
+    </div>
+  </section>
+
+  <!-- Screen 2: Reading page -->
+  <section id="reader" class="screen reader" hidden>
+    <header class="topbar reader-bar">
+      <button id="back" class="icon-btn" type="button" aria-label="Back to my books" title="Back to my books">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+      </button>
+      <div id="reader-title" class="reader-title"></div>
+      <!-- Step two: the notes button will go here -->
+      <div id="notes-slot"></div>
+      <button id="zoom-out" class="icon-btn small" type="button" aria-label="Smaller" title="Smaller">−</button>
+      <button id="zoom-in" class="icon-btn small" type="button" aria-label="Bigger" title="Bigger">+</button>
+    </header>
+
+    <div id="page-scroller" class="page-scroller">
+      <canvas id="page-canvas"></canvas>
+      <div id="reader-msg" class="reader-msg" hidden></div>
+    </div>
+
+    <footer class="reader-foot">
+      <div class="reader-nav">
+        <button id="prev" class="nav-btn" type="button" aria-label="Previous page">‹ Prev</button>
+        <button id="page-info" class="page-info" type="button" title="Tap to go to a page">Page – of –</button>
+        <button id="next" class="nav-btn" type="button" aria-label="Next page">Next ›</button>
+      </div>
+      <button id="mark-done" class="btn wide" type="button">Mark as done</button>
+    </footer>
+  </section>
+
+  <!-- Options for one book -->
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div id="sheet-title" class="sheet-title"></div>
+      <div id="sheet-actions" class="sheet-actions"></div>
+      <button id="sheet-close" class="btn ghost wide" type="button">Close</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
