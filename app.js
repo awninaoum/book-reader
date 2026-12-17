@@ -370,10 +370,22 @@ function goHome() {
   openedFromList = false;
 }
 
+// The top and bottom bars hide while you read. Tap the middle of the page to show or hide them.
+let barsTimer = null;
+function setBars(show) {
+  clearTimeout(barsTimer);
+  els.reader.classList.toggle('bars-hidden', !show);
+}
+function hideBarsSoon() {
+  clearTimeout(barsTimer);
+  barsTimer = setTimeout(() => { if (readerOpen() && els.sheet.hidden) setBars(false); }, 2000);
+}
+
 async function showReader(id) {
   closeSheet();
   els.home.hidden = true;
   els.reader.hidden = false;
+  setBars(true);
   window.scrollTo(0, 0);
   current.id = id;
   current.name = bookName(id);
@@ -408,6 +420,7 @@ async function showReader(id) {
     await goTo(start, true);
     showMsg('');
     els.canvas.style.visibility = 'visible';
+    hideBarsSoon();
   } catch (err) {
     if (current.id !== id) return;
     let msg = err && err.message ? err.message : 'Could not open this book.';
@@ -441,6 +454,7 @@ function updateDoneButton() {
 
 function closeReader() {
   current.id = null;
+  setBars(true);
   els.reader.hidden = true;
   els.home.hidden = false;
   if (view) view.close();
@@ -548,6 +562,16 @@ els.scroller.addEventListener('touchend', (e) => {
   if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) goTo(current.page + (dx < 0 ? 1 : -1));
 }, { passive: true });
 
+// Tap the left or right edge to turn the page; tap the middle to show or hide the bars.
+els.scroller.addEventListener('click', (e) => {
+  if (!view || !view.doc || !current.pages) { setBars(true); return; }
+  const r = els.scroller.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width;
+  if (x < 0.25) goTo(current.page - 1);
+  else if (x > 0.75) goTo(current.page + 1);
+  else setBars(els.reader.classList.contains('bars-hidden'));
+});
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !els.sheet.hidden) { closeSheet(); return; }
   if (!readerOpen() || e.target.tagName === 'INPUT') return;
@@ -556,11 +580,20 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape') els.back.click();
 });
 
-let resizeTimer;
-window.addEventListener('resize', () => {
+// Draw the page again when the screen turns or the window changes width.
+let resizeTimer, lastWidth = 0;
+function redrawSoon() {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => { if (readerOpen() && view && view.doc) view.show(current.page); }, 250);
-});
+  resizeTimer = setTimeout(() => {
+    const w = els.scroller.clientWidth;
+    if (w === lastWidth) return;
+    lastWidth = w;
+    if (readerOpen() && view && view.doc) view.show(current.page);
+  }, 200);
+}
+window.addEventListener('resize', redrawSoon);
+window.addEventListener('orientationchange', redrawSoon);
+if ('ResizeObserver' in window) new ResizeObserver(redrawSoon).observe(els.scroller);
 
 window.addEventListener('hashchange', route);
 window.addEventListener('online', () => { renderHome(); if (source.isConnected()) { progress.sync(); refreshList(); } });

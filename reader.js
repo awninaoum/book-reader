@@ -51,7 +51,10 @@ export class PdfView {
     const page = await this.doc.getPage(n);
     if (seq !== this.renderSeq) return; // a newer page was asked for meanwhile
     const plain = page.getViewport({ scale: 1 });
-    const width = Math.max(200, this.scroller.clientWidth - 16) * this.zoom;
+    // Fit the page to the space inside the scroller (its width minus its side padding).
+    const cs = getComputedStyle(this.scroller);
+    const inner = this.scroller.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    const width = Math.max(200, Math.floor(inner) - 1) * this.zoom;
     const cssScale = width / plain.width;
     let pixelRatio = window.devicePixelRatio || 1;
     const pixels = plain.width * plain.height * (cssScale * pixelRatio) ** 2;

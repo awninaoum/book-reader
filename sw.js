@@ -1,6 +1,6 @@
 // Keeps the app working without internet.
 // When you change any file, raise CACHE here AND APP_VERSION in config.js (same number).
-const CACHE = 'books-v1';
+const CACHE = 'books-v2';
 
 const PRECACHE = [
   './',
@@ -41,7 +41,7 @@ const PRECACHE = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(PRECACHE)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(PRECACHE.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
