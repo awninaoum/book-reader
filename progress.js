@@ -7,7 +7,12 @@ import { readJson, writeJson } from './storage.js';
 // Shape of the saved data:
 // {
 //   version: 1,
-//   books: { [bookId]: { name, page, pages, done, doneAt, startedAt, lastOpened, updatedAt } },
+//   books: { [bookId]: { name, page, pages, done, doneAt, startedAt, firstOpened, lastOpened, updatedAt,
+//                        finishes: [time, ...]  every time you finished it (the Read books list),
+//                        readHidden             true after "Remove from Read books",
+//                        move: 'read'|'home'    a move in Drive still to do (done offline, for example),
+//                        moveError              why the last move did not work,
+//                        home: { parentId, group, subpath }  where it was before Books > Read } },
 //   notes: { [bookId]: { [noteId]: { id, page, type: 'text'|'ink'|'voice', text, mime, seconds,
 //                                    mediaFileId, mediaTrashed, deleted, createdAt, updatedAt } } }
 // }
@@ -58,6 +63,20 @@ function mergeNotes(A, B) {
     out[bookId] = merged;
   }
   return out;
+}
+
+// Every time the book was finished. Books finished before version 4 have
+// only doneAt, which counts as one finish.
+export function finishesOf(r) {
+  if (!r) return [];
+  if (Array.isArray(r.finishes) && r.finishes.length) return r.finishes;
+  if (r.done && r.doneAt) return [r.doneAt];
+  return [];
+}
+
+// Is the book on the Read books list?
+export function isReadBook(r) {
+  return !!r && !r.readHidden && finishesOf(r).length > 0;
 }
 
 export function newNoteId() {
@@ -173,11 +192,35 @@ export class ProgressStore {
       // only the "last read" time moves
       return this.update(bookId, { lastOpened: Date.now() });
     }
-    return this.update(bookId, { page, pages, name, lastOpened: Date.now() });
+    const now = Date.now();
+    return this.update(bookId, { page, pages, name, lastOpened: now, ...(cur && (cur.firstOpened || cur.lastOpened) ? {} : { firstOpened: now }) });
   }
 
+  // Finished: it goes on the Read books list (another date if read before) and
+  // its file moves to Books > Read. Not finished (read again): back on the
+  // reading list, file back to its folder, Read books history kept.
   markDone(bookId, done, name) {
-    return this.update(bookId, { done, doneAt: done ? Date.now() : null, ...(name ? { name } : {}) });
+    const r = this.get(bookId);
+    const now = Date.now();
+    const finishes = finishesOf(r);
+    const changes = { done, doneAt: done ? now : null, move: done ? 'read' : 'home', moveError: null, ...(name ? { name } : {}) };
+    if (done) {
+      changes.finishes = [...finishes, now];
+      changes.readHidden = false;
+    } else {
+      changes.finishes = finishes;
+      changes.inList = true;
+    }
+    return this.update(bookId, changes);
+  }
+
+  // Takes a book off the Read books list (marked done by mistake). If it is
+  // still marked done, it goes back on the reading list and back to its folder.
+  removeFromRead(bookId, name) {
+    const r = this.get(bookId);
+    const changes = { finishes: [], readHidden: true, ...(name ? { name } : {}) };
+    if (r && r.done) Object.assign(changes, { done: false, doneAt: null, inList: true, move: 'home', moveError: null });
+    return this.update(bookId, changes);
   }
 
   scheduleSync(delayMs = 4000) {

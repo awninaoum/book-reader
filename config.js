@@ -2,7 +2,7 @@
 // When you change any file, raise APP_VERSION here AND CACHE in sw.js (same number),
 // so phones pick up the new version.
 
-export const APP_VERSION = '3';
+export const APP_VERSION = '4';
 
 // Google sign-in (public value, safe to keep in the code; it is not a secret).
 export const CLIENT_ID =
@@ -11,19 +11,26 @@ export const CLIENT_ID =
 // The "Books" folder in Google Drive that holds the reading list.
 export const BOOKS_FOLDER_ID = '11LNl8Xx_2kNWNV9LxdN3axhdUZGN66ZW';
 
-// drive.readonly: list and download the PDFs (the app never changes your books).
+// drive: see your Drive, so the app can list and download the PDFs in Books,
+// keep the "Book notes" folder, and move a book you mark as done into the
+// "Read" folder inside Books (and back if you read it again). The app only
+// moves books you mark as done; it never deletes a book.
 // drive.appdata: keep one small hidden file with your pages, done books and notes,
 // so the phone and the computer stay in step.
-// drive.file: make the visible "Book notes" folder and its files. With this
-// permission the app can only see and change the files it made itself.
 export const SCOPES = [
-  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/drive',
   'https://www.googleapis.com/auth/drive.appdata',
-  'https://www.googleapis.com/auth/drive.file',
 ].join(' ');
 
 // Raise this when SCOPES change, so Google asks once more for the new permission.
-export const SCOPE_VERSION = 2;
+// 2 = notes (version 3), 3 = moving finished books (version 4).
+export const SCOPE_VERSION = 3;
+
+// The folder inside Books where finished books go.
+export const READ_FOLDER_NAME = 'Read';
+
+// The readable list of finished books, kept in the Book notes folder.
+export const READ_LIST_FILE_NAME = 'Read books.txt';
 
 // The visible folder in My Drive that keeps your notes, one folder per book.
 export const NOTES_FOLDER_NAME = 'Book notes';

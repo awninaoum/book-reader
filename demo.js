@@ -2,6 +2,7 @@
 // Books folder. Nothing here touches Google Drive.
 
 import { makeBook } from './drive.js';
+import { readJson, writeJson } from './storage.js';
 
 const SAMPLE_BOOKS = [
   { id: 'demo-pumps', file: 'demo/sample-pumps.pdf', name: 'Centrifugal Pumps Guide (sample).pdf', path: ['01 Engineering', 'Rotating equipment'], size: 0 },
@@ -13,6 +14,22 @@ const SAMPLE_BOOKS = [
 
 const files = Object.fromEntries(SAMPLE_BOOKS.map((b) => [b.id, b.file]));
 
+// Where each sample book sits now (finished books move to Read), kept on this device.
+const PLACES_KEY = 'bookreader.demo4.places';
+function places() {
+  return readJson(PLACES_KEY, null) || { 'demo-habits': ['Read'] };
+}
+function folderId(path) {
+  return path.length ? `demo-folder:${path.join('/')}` : 'demo-folder:';
+}
+function pathOf(folder) {
+  return folder && folder.startsWith('demo-folder:') ? folder.slice('demo-folder:'.length).split('/').filter(Boolean) : [];
+}
+function pathFor(b) {
+  const p = places()[b.id];
+  return p || b.path;
+}
+
 // A starting point so the preview shows a book in progress and one finished.
 export function sampleProgress() {
   const now = Date.now();
@@ -22,7 +39,8 @@ export function sampleProgress() {
     books: {
       'demo-pumps': { name: 'Centrifugal Pumps Guide (sample)', page: 9, pages: 24, done: false, startedAt: now - 5 * day, lastOpened: now - 1 * day, updatedAt: now - 1 * day },
       'demo-pm': { name: 'Project Management Notes (sample)', page: 4, pages: 16, done: false, startedAt: now - 9 * day, lastOpened: now - 3 * day, updatedAt: now - 3 * day },
-      'demo-habits': { name: 'Small Daily Habits (sample)', page: 12, pages: 12, done: true, doneAt: now - 6 * day, startedAt: now - 20 * day, lastOpened: now - 6 * day, updatedAt: now - 6 * day },
+      'demo-habits': { name: 'Small Daily Habits (sample)', page: 12, pages: 12, done: true, doneAt: now - 6 * day, finishes: [now - 6 * day], startedAt: now - 20 * day, firstOpened: now - 20 * day, lastOpened: now - 6 * day, inList: true, home: { parentId: 'demo-folder:03 General', group: '03 General', subpath: '' }, shelf: { group: '03 General', subpath: '' }, updatedAt: now - 6 * day },
+      'demo-gearbox': { name: 'Gearbox Basics (sample)', page: 3, pages: 10, done: false, doneAt: null, finishes: [now - 40 * day], startedAt: now - 60 * day, firstOpened: now - 60 * day, lastOpened: now - 2 * day, inList: true, updatedAt: now - 2 * day },
     },
     notes: {
       'demo-pumps': {
@@ -42,7 +60,10 @@ export const demoSource = {
 
   async listBooks() {
     await new Promise((r) => setTimeout(r, 300));
-    return SAMPLE_BOOKS.map((b) => makeBook(b.id, { name: b.name, size: b.size, modifiedTime: null }, b.path));
+    return SAMPLE_BOOKS.map((b) => {
+      const path = pathFor(b);
+      return makeBook(b.id, { name: b.name, size: b.size, modifiedTime: null }, path, folderId(path), b.id);
+    });
   },
 
   async downloadBook(book, onProgress) {
@@ -83,4 +104,26 @@ export const demoSource = {
     this._takeaways[bookId] = text;
     return `demo-takeaways-${bookId}`;
   },
+  knownNotesRoot() { return null; },
+  fileLink() { return '#'; },
+  knownReadListFile() { return null; },
+
+  // Pretend moves: the sample book's place changes, nothing else.
+  async moveToRead(book) {
+    await new Promise((r) => setTimeout(r, 300));
+    const p = places();
+    const from = folderId(pathFor(SAMPLE_BOOKS.find((b) => b.id === book.id) || { id: book.id, path: [] }));
+    p[book.id] = ['Read'];
+    writeJson(PLACES_KEY, p);
+    return { fromParentId: from === folderId(['Read']) ? book.parentId : from, parentId: folderId(['Read']) };
+  },
+  async moveBack(book, homeParentId) {
+    await new Promise((r) => setTimeout(r, 300));
+    const p = places();
+    p[book.id] = homeParentId ? pathOf(homeParentId) : [];
+    writeJson(PLACES_KEY, p);
+    return { parentId: folderId(p[book.id]), wentToBooks: !homeParentId };
+  },
+  // The readable Read books list, kept here so the preview can show it.
+  async writeReadList(text) { this._readList = text; return 'demo-read-list'; },
 };

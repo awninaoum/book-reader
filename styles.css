@@ -226,3 +226,10 @@ button { font: inherit; cursor: pointer; }
 .ink-hint { text-align: center; font-size: 12px; color: var(--muted); padding: 6px 8px max(6px, env(safe-area-inset-bottom)); }
 
 .place-chip { border: 0; border-radius: 10px; background: #fff7e0; color: #5b4a12; padding: 8px 12px; font-size: 14px; font-weight: 600; }
+
+/* Read books screen (version 4) */
+.link-btn { background: none; border: 0; padding: 6px 0 0; color: var(--brand, #1f4e5f); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.read-row { align-items: flex-start; }
+.read-row .row-sub.now { color: var(--brand, #1f4e5f); }
+#read-books-btn { text-align: center; }
+.file-text { white-space: pre-wrap; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.45; background: #f6f8f9; border-radius: 10px; padding: 12px; margin: 0; max-height: 55vh; overflow: auto; }

@@ -1,9 +1,11 @@
 // Talks to Google: sign-in (Google Identity Services, in the browser) and the
-// Drive API. The app only reads your Books folder. It writes two things:
-// a small hidden progress file in the app's own private Drive space, and the
-// visible "Book notes" folder with your notes (it can only touch files it made).
+// Drive API. The app reads your Books folder. It writes three things:
+// a small hidden progress file in the app's own private Drive space, the
+// visible "Book notes" folder with your notes and the "Read books" list, and
+// it moves a book you mark as done into Books > Read (and back if you read it again).
+// It never deletes or changes a book.
 
-import { CLIENT_ID, SCOPES, SCOPE_VERSION, BOOKS_FOLDER_ID, PROGRESS_FILE_NAME, LOOSE_GROUP_NAME, NOTES_FOLDER_NAME } from './config.js';
+import { CLIENT_ID, SCOPES, SCOPE_VERSION, BOOKS_FOLDER_ID, PROGRESS_FILE_NAME, LOOSE_GROUP_NAME, NOTES_FOLDER_NAME, READ_FOLDER_NAME, READ_LIST_FILE_NAME } from './config.js';
 import { readJson, writeJson } from './storage.js';
 
 const API = 'https://www.googleapis.com/drive/v3';
@@ -15,6 +17,8 @@ const SHORTCUT = 'application/vnd.google-apps.shortcut';
 const PDF = 'application/pdf';
 const SCOPE_KEY = 'bookreader.scopeVersion';
 const NOTE_FOLDERS_KEY = 'bookreader.noteFolders'; // { root, books: { bookId: folderId }, takeaways: { bookId: fileId } }
+const READ_FOLDER_KEY = 'bookreader.readFolderId';
+const READ_LIST_KEY = 'bookreader.readListFileId';
 
 export class AuthNeeded extends Error {
   constructor(msg = 'Please connect to Google Drive') { super(msg); this.name = 'AuthNeeded'; }
@@ -24,8 +28,9 @@ let tokenClient = null;
 let token = readJson(TOKEN_KEY, null); // { value, expiresAt }
 let pending = null; // { resolve, reject } while a sign-in window is open
 
-// A sign-in from an older version (before notes) lacks the notes permission,
-// so it no longer counts: the app asks you to tap Connect once more.
+// A sign-in from an older version lacks the newer permission (notes in
+// version 3, moving finished books in version 4), so it no longer counts:
+// the app asks you to tap Connect once more.
 function hasAllScopes(t) {
   const granted = String((t && t.scope) || '').split(/\s+/);
   return SCOPES.split(' ').every((s) => granted.includes(s));
@@ -35,7 +40,7 @@ function tokenValid() {
   return !!(token && token.value && token.expiresAt - Date.now() > 60 * 1000 && hasAllScopes(token));
 }
 
-// True when you signed in before, but with an older version that had no notes.
+// True when you signed in before, but with an older version that asked for less.
 export function needsNewPermission() {
   return !!readJson('bookreader.signedInBefore', false) && readJson(SCOPE_KEY, 1) < SCOPE_VERSION;
 }
@@ -60,7 +65,7 @@ function setupClient() {
       const p = pending; pending = null;
       if (resp.error) { p && p.reject(new Error(resp.error_description || resp.error)); return; }
       if (!google.accounts.oauth2.hasGrantedAllScopes(resp, ...SCOPES.split(' '))) {
-        p && p.reject(new Error('Please tick all the permissions: reading your books, keeping your pages, and keeping your notes in the Book notes folder.'));
+        p && p.reject(new Error('Please tick all the boxes on the Google page: the app needs them to show your books, keep your notes and move finished books to the Read folder.'));
         return;
       }
       token = {
@@ -256,7 +261,117 @@ export const driveSource = {
     verified.add(id);
     return id;
   },
+
+  knownNotesRoot() {
+    return noteFolders().root || null;
+  },
+
+  // ---- the "Read" folder inside Books ----
+
+  // Moves a finished book into Books > Read (made the first time it is needed).
+  // Returns where it came from, so it can go back there later.
+  async moveToRead(book) {
+    const readId = await ensureReadFolder();
+    const entry = book.entryId || book.id;
+    const f = await api(`${API}/files/${encodeURIComponent(entry)}?fields=id,parents,capabilities(canMoveItemWithinDrive)&supportsAllDrives=true`);
+    const parents = f.parents || [];
+    if (parents.includes(readId)) return { fromParentId: book.parentId || null, parentId: readId };
+    if (f.capabilities && f.capabilities.canMoveItemWithinDrive === false) throw cannotMove();
+    const from = parents.includes(book.parentId) ? book.parentId : parents[0];
+    await moveEntry(entry, readId, from);
+    return { fromParentId: from || null, parentId: readId };
+  },
+
+  // Moves a book from Books > Read back to the folder it came from (or to
+  // Books itself if that folder is gone).
+  async moveBack(book, homeParentId) {
+    const entry = book.entryId || book.id;
+    const f = await api(`${API}/files/${encodeURIComponent(entry)}?fields=id,parents,capabilities(canMoveItemWithinDrive)&supportsAllDrives=true`);
+    const parents = f.parents || [];
+    let target = homeParentId || BOOKS_FOLDER_ID;
+    if (target !== BOOKS_FOLDER_ID && !(await folderStillThere(target))) target = BOOKS_FOLDER_ID;
+    if (parents.includes(target)) return { parentId: target, wentToBooks: target === BOOKS_FOLDER_ID && homeParentId !== BOOKS_FOLDER_ID };
+    if (f.capabilities && f.capabilities.canMoveItemWithinDrive === false) throw cannotMove();
+    const from = parents.includes(book.parentId) ? book.parentId : parents[0];
+    await moveEntry(entry, target, from);
+    return { parentId: target, wentToBooks: target === BOOKS_FOLDER_ID && homeParentId !== BOOKS_FOLDER_ID };
+  },
+
+  // The readable "Read books" list in the Book notes folder, rewritten when it changes.
+  async writeReadList(text) {
+    const mime = 'text/plain';
+    const blob = new Blob([text], { type: `${mime}; charset=utf-8` });
+    let id = readJson(READ_LIST_KEY, null);
+    if (id && !(await stillThere(id))) id = null;
+    if (!id) id = await findOne(`appProperties has { key='bookReader' and value='readList' }`);
+    if (id) {
+      try {
+        await api(`${UPLOAD}/files/${encodeURIComponent(id)}?uploadType=media&fields=id`, {
+          method: 'PATCH', headers: { 'Content-Type': `${mime}; charset=utf-8` }, body: blob,
+        });
+      } catch (err) {
+        if (err.status !== 404) throw err;
+        id = null;
+      }
+    }
+    if (!id) {
+      const root = await ensureNotesRoot();
+      id = await uploadNew({ name: READ_LIST_FILE_NAME, parents: [root], mimeType: mime, appProperties: { bookReader: 'readList' } }, blob, mime);
+    }
+    writeJson(READ_LIST_KEY, id);
+    verified.add(id);
+    return id;
+  },
+
+  fileLink(fileId) {
+    return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`;
+  },
+
+  knownReadListFile() {
+    return readJson(READ_LIST_KEY, null);
+  },
 };
+
+// ---- helpers for the Read folder ----
+
+function cannotMove() {
+  const err = new Error('Google Drive does not let the app move this book (it may belong to someone else).');
+  err.cannotMove = true;
+  return err;
+}
+
+// Checked fresh each time (not from memory): the folder may have been deleted since.
+async function folderStillThere(id) {
+  try {
+    const f = await api(`${API}/files/${encodeURIComponent(id)}?fields=id,trashed&supportsAllDrives=true`);
+    return !f.trashed;
+  } catch (err) {
+    if (err.status === 404) return false;
+    throw err;
+  }
+}
+
+async function moveEntry(id, to, from) {
+  const params = new URLSearchParams({ addParents: to, fields: 'id,parents', supportsAllDrives: 'true' });
+  if (from && from !== to) params.set('removeParents', from);
+  await api(`${API}/files/${encodeURIComponent(id)}?${params}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  });
+}
+
+async function ensureReadFolder() {
+  let id = readJson(READ_FOLDER_KEY, null);
+  if (id && (await stillThere(id))) {
+    // Still inside Books?
+    const f = await api(`${API}/files/${encodeURIComponent(id)}?fields=parents`);
+    if ((f.parents || []).includes(BOOKS_FOLDER_ID)) return id;
+  }
+  id = await findOne(`mimeType = '${FOLDER}' and name = '${q(READ_FOLDER_NAME)}' and '${q(BOOKS_FOLDER_ID)}' in parents`);
+  if (!id) id = await createFolder(READ_FOLDER_NAME, BOOKS_FOLDER_ID, { bookReader: 'readFolder' });
+  writeJson(READ_FOLDER_KEY, id);
+  verified.add(id);
+  return id;
+}
 
 // ---- helpers ----
 
@@ -381,14 +496,18 @@ async function walk(folderId, path, out) {
     let id = f.id;
     if (mime === SHORTCUT && f.shortcutDetails) { mime = f.shortcutDetails.targetMimeType; id = f.shortcutDetails.targetId; }
     if (mime === FOLDER) subfolders.push({ id, name: f.name });
-    else if (mime === PDF || /\.pdf$/i.test(f.name)) out.push(makeBook(id, f, path));
+    else if (mime === PDF || /\.pdf$/i.test(f.name)) out.push(makeBook(id, f, path, folderId, f.id));
   }
   await Promise.all(subfolders.map((s) => walk(s.id, [...path, s.name], out)));
 }
 
-export function makeBook(id, f, path) {
+// id: the PDF (used for pages and notes). entryId: the item that sits in the
+// folder (the PDF itself, or a shortcut to it); that is what gets moved.
+export function makeBook(id, f, path, parentId = null, entryId = null) {
   return {
     id,
+    entryId: entryId || id,
+    parentId,
     name: f.name.replace(/\.pdf$/i, ''),
     size: f.size ? Number(f.size) : null,
     modifiedTime: f.modifiedTime || null,

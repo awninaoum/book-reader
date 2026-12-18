@@ -1,15 +1,15 @@
-// The screens: "My books" and the reading page.
+// The screens: "My books", Add books, Read books, Takeaways and the reading page.
 
-import { APP_VERSION, LOOSE_GROUP_NAME, isDemoMode } from './config.js';
+import { APP_VERSION, LOOSE_GROUP_NAME, READ_FOLDER_NAME, READ_LIST_FILE_NAME, NOTES_FOLDER_NAME, isDemoMode } from './config.js';
 import { driveSource, prepare as prepareGoogle, AuthNeeded, needsNewPermission } from './drive.js';
 import { demoSource, sampleProgress } from './demo.js';
-import { ProgressStore } from './progress.js';
+import { ProgressStore, finishesOf, isReadBook } from './progress.js';
 import { makeKeys, readJson, writeJson, savePdf, getPdf, deletePdf, listSavedIds, askToKeepStorage } from './storage.js';
 import { setupNotes } from './notes.js';
 
 const DEMO = isDemoMode();
 const source = DEMO ? demoSource : driveSource;
-const KEY_PREFIX = DEMO ? 'bookreader.demo3' : 'bookreader';
+const KEY_PREFIX = DEMO ? 'bookreader.demo4' : 'bookreader';
 const keys = makeKeys(KEY_PREFIX);
 
 if (DEMO && !localStorage.getItem(keys.progress)) writeJson(keys.progress, sampleProgress());
@@ -21,9 +21,10 @@ const progress = new ProgressStore(
   () => {
     if (!readerOpen()) renderHome();
     if (!els.browse.hidden) renderBrowse();
+    if (!els.readScreen.hidden) renderRead();
     if (notesUi) notesUi.rerender();
   },
-  () => { if (notesUi) notesUi.syncFiles(); },
+  () => { if (notesUi) notesUi.syncFiles(); processMoves(); syncReadList(); },
 );
 
 const state = {
@@ -52,6 +53,9 @@ const els = {
   addBooks: $('add-books'), browse: $('browse'), browseBack: $('browse-back'),
   browseSearch: $('browse-search'), browseList: $('browse-list'),
   readerMore: $('reader-more'), backToPlace: $('back-to-place'),
+  doneHead: $('done-head'), readBooksBtn: $('read-books-btn'),
+  readScreen: $('read-screen'), readBack: $('read-back'), readCount: $('read-count'),
+  readInfo: $('read-info'), readList: $('read-list'),
 };
 
 // ---------- small helpers ----------
@@ -61,7 +65,32 @@ function esc(s) {
 }
 
 function niceGroup(name) {
+  if (name === READ_FOLDER_NAME) return 'Read (finished books)';
   return name === LOOSE_GROUP_NAME ? name : name.replace(/^\d+\s*[-._)]?\s*/, '') || name;
+}
+
+// Groups: subjects first (01, 02, ...), then the Read folder, then loose books.
+function groupOrder(a, b) {
+  const rank = (g) => (g === LOOSE_GROUP_NAME ? 2 : g === READ_FOLDER_NAME ? 1 : 0);
+  if (rank(a) !== rank(b)) return rank(a) - rank(b);
+  return a.localeCompare(b, undefined, { numeric: true });
+}
+
+// Is the book's file in Books > Read?
+function inReadFolder(b) {
+  return !!b && b.group === READ_FOLDER_NAME && !b.subpath;
+}
+
+// The subject a book belongs to. A book in the Read folder still shows under
+// the folder it came from (while you read it again, for example).
+function shelfOf(b, r) {
+  if (inReadFolder(b) && r && r.home && r.home.group) return { group: r.home.group, subpath: r.home.subpath || '' };
+  return { group: b.group, subpath: b.subpath || '' };
+}
+
+function shelfText(sh) {
+  if (!sh || !sh.group) return '';
+  return [niceGroup(sh.group), sh.subpath].filter(Boolean).join(' › ');
 }
 
 function fmtDate(t) {
@@ -112,9 +141,28 @@ function inList(id) {
 
 function addToList(id, name) {
   const r = progress.get(id);
-  const changes = { inList: true, name: name || bookName(id) };
-  if (r && r.done && r.inList === false) { changes.done = false; changes.doneAt = null; }
-  progress.update(id, changes);
+  if (r && r.done && r.inList === false) { readAgain(id, name || bookName(id)); return; }
+  progress.update(id, { inList: true, name: name || bookName(id) });
+}
+
+// ---------- finishing a book, and reading it again ----------
+
+function finishBook(id, name) {
+  const b = findBook(id);
+  const r = progress.get(id);
+  progress.markDone(id, true, name || bookName(id));
+  if (b) progress.update(id, { shelf: shelfOf(b, r) });
+  processMovesSoon();
+  return canMoveNow();
+}
+
+function readAgain(id, name) {
+  progress.markDone(id, false, name || bookName(id));
+  processMovesSoon();
+}
+
+function canMoveNow() {
+  return navigator.onLine && (DEMO || source.isConnected());
 }
 
 function removeFromList(id) {
@@ -145,7 +193,7 @@ function renderHome() {
 
   els.connectBanner.hidden = DEMO || connected || !online;
   els.connectText.textContent = !DEMO && needsNewPermission()
-    ? 'New: notes for each book. Tap Connect once so the app can keep your notes in a "Book notes" folder in your Drive.'
+    ? 'New: finished books move to a "Read" folder inside Books. Tap Connect once and tick every box, so the app can move them in your Drive.'
     : source.hasSignedInBefore()
       ? 'Tap Connect to sync your pages and see new books.'
       : 'Connect to Google Drive to see your Books folder.';
@@ -189,14 +237,11 @@ function renderHome() {
   const reading = listed.filter(match);
   const groups = new Map();
   for (const b of reading) {
-    if (!groups.has(b.group)) groups.set(b.group, []);
-    groups.get(b.group).push(b);
+    const g = shelfOf(b, recs[b.id]).group;
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(b);
   }
-  const groupNames = [...groups.keys()].sort((a, b) => {
-    if (a === LOOSE_GROUP_NAME) return 1;
-    if (b === LOOSE_GROUP_NAME) return -1;
-    return a.localeCompare(b, undefined, { numeric: true });
-  });
+  const groupNames = [...groups.keys()].sort(groupOrder);
 
   let html = '';
   if (!state.books.length) {
@@ -227,8 +272,14 @@ function renderHome() {
   const done = state.books
     .filter((b) => recs[b.id] && recs[b.id].done && inList(b.id) && match(b))
     .sort((a, b) => (recs[b.id].doneAt || 0) - (recs[a.id].doneAt || 0));
-  els.doneTitle.hidden = !done.length;
-  els.doneList.innerHTML = done.map((b) => rowHtml(b, recs[b.id])).join('');
+  const readCount = Object.values(recs).filter(isReadBook).length;
+  els.doneHead.hidden = !done.length && !readCount;
+  els.doneTitle.hidden = false;
+  els.readBooksBtn.hidden = !readCount;
+  els.readBooksBtn.textContent = `Read books (${readCount}) ›`;
+  els.doneList.innerHTML = done.length
+    ? done.map((b) => rowHtml(b, recs[b.id])).join('')
+    : (readCount ? '<p class="empty">No finished book on your list right now.</p>' : '');
 
   els.foot.textContent = `Version ${APP_VERSION}${DEMO ? ' · sample mode' : ''}`;
 }
@@ -238,6 +289,8 @@ function rowHtml(b, r) {
   let bar = '';
   if (r && r.done) {
     sub = `Finished ${fmtDate(r.doneAt)}`;
+    if (r.moveError) sub += ' · file stayed in its folder';
+    else if (r.move === 'read' && !inReadFolder(b)) sub += ' · will move to the Read folder';
   } else if (r && r.lastOpened) {
     const pct = r.pages ? Math.round((r.page / r.pages) * 100) : 0;
     sub = `Page ${r.page} of ${r.pages || '?'} · ${pct}% · read ${ago(r.lastOpened)}`;
@@ -247,7 +300,10 @@ function rowHtml(b, r) {
   }
   const nc = progress.noteCount(b.id);
   if (nc) sub += ` · ${nc} note${nc > 1 ? 's' : ''}`;
-  const path = b.subpath ? `<div class="row-path">${esc(b.subpath)}</div>` : '';
+  const sh = shelfOf(b, r);
+  let pathText = sh.subpath;
+  if (r && r.done && inReadFolder(b)) pathText = `In the Read folder${r.home && r.home.group ? ` (from ${shelfText(r.home)})` : ''}`;
+  const path = pathText ? `<div class="row-path">${esc(pathText)}</div>` : '';
   return `
     <div class="row${r && r.done ? ' is-done' : ''}" data-open="${esc(b.id)}">
       <div class="row-main">
@@ -282,11 +338,7 @@ function renderBrowse() {
     if (!groups.has(b.group)) groups.set(b.group, []);
     groups.get(b.group).push(b);
   }
-  const names = [...groups.keys()].sort((a, b) => {
-    if (a === LOOSE_GROUP_NAME) return 1;
-    if (b === LOOSE_GROUP_NAME) return -1;
-    return a.localeCompare(b, undefined, { numeric: true });
-  });
+  const names = [...groups.keys()].sort(groupOrder);
   for (const g of names) {
     const list = groups.get(g).sort((a, b) => (a.subpath + a.name).localeCompare(b.subpath + b.name, undefined, { numeric: true }));
     const onList = list.filter((b) => inList(b.id)).length;
@@ -296,6 +348,7 @@ function renderBrowse() {
       const listed = inList(b.id);
       let right;
       if (listed && r && r.done) right = '<span class="tag ok">Done</span>';
+      else if (!listed && isReadBook(r)) right = `<button class="btn small" type="button" data-add="${esc(b.id)}">Read again</button>`;
       else if (listed) right = '<span class="tag ok">✓ On your list</span>';
       else right = `<button class="btn small" type="button" data-add="${esc(b.id)}">Add</button>`;
       const sub = r && r.page > 1 && !listed ? `<div class="row-sub">You stopped at page ${r.page}</div>` : '';
@@ -347,6 +400,20 @@ async function refreshList() {
     state.listLoading = false;
     renderHome();
     if (!els.browse.hidden) renderBrowse();
+    if (!els.readScreen.hidden) renderRead();
+    fillShelves();
+    processMoves();
+  }
+}
+
+// Books finished before version 4 don't know their subject yet; note it once,
+// so the Read books file can say which folder each book is from.
+function fillShelves() {
+  for (const [id, r] of Object.entries(progress.all())) {
+    if (!isReadBook(r) || r.shelf) continue;
+    const b = findBook(id);
+    if (b && !inReadFolder(b)) progress.update(id, { shelf: shelfOf(b, r) });
+    else if (b && r.home) progress.update(id, { shelf: { group: r.home.group, subpath: r.home.subpath || '' } });
   }
 }
 
@@ -403,11 +470,12 @@ function openSheet(id) {
     actions.push(['notes', nc ? `Notes and takeaways (${nc})` : 'Notes and takeaways']);
     if (state.saved.has(id)) actions.push(['remove', 'Remove from this device']);
     else actions.push(['save', 'Save on this device for offline reading']);
-    if (r && r.done) actions.push(['undone', 'Move back to the reading list']);
+    if (r && r.done) actions.push(['undone', 'Read it again (back to my reading list)']);
     else actions.push(['done', 'Mark as done']);
     if (r && r.page > 1) actions.push(['restart', 'Start again from page 1']);
     actions.push(['unlist', 'Remove from my reading list']);
   }
+  if (isReadBook(r)) actions.push(['unread', 'Remove from Read books']);
 
   els.sheetTitle.textContent = b.name;
   els.sheetActions.innerHTML = actions
@@ -421,7 +489,9 @@ function closeSheet() { els.sheet.hidden = true; }
 function sheetAction(act, id) {
   const b = findBook(id);
   closeSheet();
-  if (!b) return;
+  if (act === 'unread') { removeFromRead(id); return; }
+  if (act === 'notes') { nav(`#/notes/${encodeURIComponent(id)}`); return; }
+  if (!b) { toast('This book is no longer in your Books folder.'); return; }
   if (act === 'open') openBookFromTap(id);
   else if (act === 'add') { addToList(id, b.name); toast('Added to your reading list.'); }
   else if (act === 'addopen') { addToList(id, b.name); openBookFromTap(id); }
@@ -434,17 +504,222 @@ function sheetAction(act, id) {
     const go = () => downloadAndSave(b).then(() => toast('Saved. It will open without internet.')).catch(showError);
     if (!source.isConnected()) connectThen(go); else go();
   } else if (act === 'done') {
-    progress.markDone(id, true, b.name); toast('Moved to Done.');
+    const now = finishBook(id, b.name);
+    toast(now ? 'Moved to Done and added to Read books.' : 'Moved to Done. The file moves to the Read folder when you are online and connected.', 5000);
   } else if (act === 'undone') {
-    progress.markDone(id, false, b.name); toast('Back on the reading list.');
+    readAgain(id, b.name); toast('Back on your reading list. It stays in Read books too.', 5000);
   } else if (act === 'restart') {
-    progress.update(id, { page: 1, done: false, doneAt: null, lastOpened: Date.now() }); toast('It will open at page 1.');
+    const r = progress.get(id);
+    if (r && r.done) readAgain(id, b.name);
+    progress.update(id, { page: 1, lastOpened: Date.now() }); toast('It will open at page 1.');
   }
+}
+
+function removeFromRead(id) {
+  const r = progress.get(id);
+  const wasDone = !!(r && r.done);
+  progress.removeFromRead(id, bookName(id));
+  if (wasDone) processMovesSoon();
+  toast(wasDone ? 'Removed from Read books. It is back on your reading list.' : 'Removed from Read books.', 5000);
 }
 
 function showError(err) {
   if (err instanceof AuthNeeded) toast('Please tap Connect first.');
   else toast(err && err.message ? err.message : 'Something went wrong.');
+}
+
+// ---------- Read books screen (every book you finished) ----------
+
+function readBooks() {
+  const recs = progress.all();
+  return Object.entries(recs)
+    .filter(([, r]) => isReadBook(r))
+    .map(([id, r]) => ({ id, r, finishes: [...finishesOf(r)].sort((a, b) => a - b) }))
+    .sort((a, b) => b.finishes[b.finishes.length - 1] - a.finishes[a.finishes.length - 1]);
+}
+
+function startedOf(r) {
+  return (r && (r.firstOpened || r.startedAt)) || null;
+}
+
+function listDates(ts) {
+  const d = ts.map(fmtDate);
+  if (d.length < 2) return d.join('');
+  return `${d.slice(0, -1).join(', ')} and ${d[d.length - 1]}`;
+}
+
+function renderRead() {
+  const items = readBooks();
+  els.readCount.textContent = items.length ? `${items.length} book${items.length > 1 ? 's' : ''} finished` : '';
+
+  const fileId = source.knownReadListFile ? source.knownReadListFile() : null;
+  if (DEMO) {
+    els.readInfo.innerHTML = `This list is also saved in your Drive as <b>${esc(NOTES_FOLDER_NAME)} › ${esc(READ_LIST_FILE_NAME)}</b>. <button class="link-btn" type="button" data-showfile="1">See the file</button>`;
+  } else if (fileId) {
+    els.readInfo.innerHTML = `Also in your Drive: <a href="${esc(source.fileLink(fileId))}" target="_blank" rel="noopener">${esc(NOTES_FOLDER_NAME)} › ${esc(READ_LIST_FILE_NAME)}</a>`;
+  } else {
+    els.readInfo.textContent = items.length ? `This list is also saved in your Drive as ${NOTES_FOLDER_NAME} › ${READ_LIST_FILE_NAME} when you are online.` : '';
+  }
+
+  if (!items.length) {
+    els.readList.innerHTML = '<p class="empty">No finished books yet. When you tap Mark as done, the book shows here with the dates you started and finished it.</p>';
+    return;
+  }
+  els.readList.innerHTML = items.map(({ id, r, finishes }) => {
+    const b = findBook(id);
+    const sh = r.shelf || (b ? shelfOf(b, r) : (r.home || null));
+    const where = shelfText(sh);
+    const started = startedOf(r);
+    const lines = [];
+    if (started) lines.push(`Started ${fmtDate(started)}`);
+    lines.push(`${finishes.length > 1 ? `Finished ${finishes.length} times: ` : 'Finished '}${listDates(finishes)}`);
+    let now = '';
+    if (!r.done && b) now = `<div class="row-sub now">Reading it again · page ${r.page || 1} of ${r.pages || '?'}</div>`;
+    else if (!b) now = '<div class="row-sub">No longer in your Books folder</div>';
+    const nc = progress.noteCount(id);
+    return `
+    <div class="row read-row" data-readbook="${esc(id)}">
+      <div class="row-main">
+        <div class="row-title">${esc(bookName(id))}</div>
+        ${where ? `<div class="row-path">${esc(where)}</div>` : ''}
+        <div class="row-sub">${esc(lines.join(' · '))}</div>
+        ${now}
+        <button class="link-btn" type="button" data-takeaways="${esc(id)}">Takeaways${nc ? ` (${nc} note${nc > 1 ? 's' : ''})` : ''} ›</button>
+      </div>
+      <button class="more" type="button" data-readbook="${esc(id)}" aria-label="Options for ${esc(bookName(id))}">⋯</button>
+    </div>`;
+  }).join('');
+}
+
+function showRead() {
+  els.home.hidden = true;
+  els.browse.hidden = true;
+  els.readScreen.hidden = false;
+  window.scrollTo(0, 0);
+  renderRead();
+}
+
+function openReadSheet(id) {
+  const b = findBook(id);
+  const r = progress.get(id);
+  const actions = [];
+  if (b && r && r.done) actions.push(['undone', 'Read it again (back to my reading list)']);
+  else if (b && inList(id)) actions.push(['open', r && r.lastOpened ? `Open at page ${r.page}` : 'Open']);
+  else if (b) actions.push(['addopen', 'Add to my reading list and open']);
+  const nc = progress.noteCount(id);
+  actions.push(['notes', nc ? `Notes and takeaways (${nc})` : 'Notes and takeaways']);
+  actions.push(['unread', 'Remove from Read books']);
+  els.sheetTitle.textContent = bookName(id);
+  els.sheetActions.innerHTML = actions
+    .map(([a, label]) => `<button class="btn ghost wide" type="button" data-act="${a}" data-id="${esc(id)}">${esc(label)}</button>`)
+    .join('');
+  els.sheet.hidden = false;
+}
+
+// The readable copy of the Read books list, saved in the Book notes folder.
+// It only uses what is in the synced progress, so every device writes the same text.
+function readListText() {
+  const items = readBooks();
+  const out = ['Read books', 'Books you finished, newest first. Kept by the My Books app.', ''];
+  if (!items.length) out.push('No finished books yet.');
+  items.forEach(({ id, r, finishes }, i) => {
+    out.push(`${i + 1}. ${bookName(id)}`);
+    const where = shelfText(r.shelf || r.home);
+    if (where) out.push(`   Folder: ${where}`);
+    const started = startedOf(r);
+    if (started) out.push(`   Started: ${fmtDate(started)}`);
+    out.push(`   Finished: ${finishes.map(fmtDate).join(', ')}`);
+    if (!r.done) out.push('   Reading it again now');
+    const nc = progress.noteCount(id);
+    if (nc) out.push(`   Notes: ${nc} (see ${NOTES_FOLDER_NAME} > ${bookName(id)} > Takeaways)`);
+    out.push('');
+  });
+  return out.join('\n');
+}
+
+let readListBusy = false;
+async function syncReadList() {
+  if (readListBusy || !navigator.onLine || !source.isConnected() || !source.writeReadList) return;
+  const text = readListText();
+  const sigKey = `${KEY_PREFIX}.readListText`;
+  if (readJson(sigKey, null) === text) return;
+  const hasFile = source.knownReadListFile && source.knownReadListFile();
+  if (!readBooks().length && !hasFile && readJson(sigKey, null) === null) return; // nothing to save yet
+  readListBusy = true;
+  try {
+    await source.writeReadList(text);
+    writeJson(sigKey, text);
+    if (!els.readScreen.hidden) renderRead();
+  } catch (err) {
+    console.warn('Read books file not saved', err);
+  } finally {
+    readListBusy = false;
+  }
+}
+
+// ---------- moving finished books in Drive ----------
+// Marking a book done (or reading it again) only notes the move; it is done
+// here when the device is online and connected, so it also works offline.
+
+let moving = false;
+let moveAgain = false; // a new move was asked for while others were running
+let moveTimer = null;
+function processMovesSoon() {
+  clearTimeout(moveTimer);
+  moveTimer = setTimeout(processMoves, 600);
+}
+
+async function processMoves() {
+  if (moving) { moveAgain = true; return; }
+  if (!state.books.length || !canMoveNow() || !source.moveToRead) return;
+  const todo = Object.entries(progress.all()).filter(([, r]) => r && r.move);
+  if (!todo.length) return;
+  moving = true;
+  let changed = false;
+  try {
+    for (const [id] of todo) {
+      const r = progress.get(id);
+      if (!r || !r.move) continue;
+      const b = findBook(id);
+      if (!b) continue; // not in the list (yet); try again later
+      try {
+        if (r.move === 'read') {
+          if (!r.done || inReadFolder(b)) { progress.update(id, { move: null }); continue; }
+          const res = await source.moveToRead(b);
+          const home = { parentId: res.fromParentId || b.parentId || null, group: b.group, subpath: b.subpath || '' };
+          Object.assign(b, { parentId: res.parentId, group: READ_FOLDER_NAME, subpath: '' });
+          const latest = progress.get(id);
+          // If you tapped "Read it again" while it was moving, it goes straight back.
+          progress.update(id, { move: latest && latest.move === 'read' ? null : latest.move, moveError: null, home });
+          changed = true;
+          if (readerOpen() || !latest.done) continue;
+          toast(`"${bookName(id)}" moved to Books › Read in your Drive.`);
+        } else if (r.move === 'home') {
+          if (r.done || !inReadFolder(b)) { progress.update(id, { move: null }); continue; }
+          const home = r.home || null;
+          const res = await source.moveBack(b, home && home.parentId);
+          const g = res.wentToBooks || !home ? { group: LOOSE_GROUP_NAME, subpath: '' } : { group: home.group, subpath: home.subpath || '' };
+          Object.assign(b, { parentId: res.parentId, ...g });
+          const latest = progress.get(id);
+          progress.update(id, { move: latest && latest.move === 'home' ? null : latest.move, moveError: null });
+          changed = true;
+        }
+      } catch (err) {
+        if (err instanceof AuthNeeded) break;
+        if (!navigator.onLine) break;
+        if (err && err.status >= 500) break; // Google busy: try again later
+        progress.update(id, { move: null, moveError: (err && err.message) || 'Could not move the file.' });
+        toast(`"${bookName(id)}" is marked as done, but its file stayed in its folder. ${(err && err.message) || ''}`, 6000);
+      }
+    }
+  } finally {
+    moving = false;
+    if (changed) writeJson(keys.books, { fetchedAt: Date.now(), books: state.books });
+    if (!readerOpen()) renderHome();
+    if (!els.browse.hidden) renderBrowse();
+    if (!els.readScreen.hidden) renderRead();
+    if (moveAgain) { moveAgain = false; processMovesSoon(); }
+  }
 }
 
 // ---------- reading page ----------
@@ -531,6 +806,7 @@ function routeTo(hash) {
   if (book) {
     const id = decodeURIComponent(book[1]);
     els.browse.hidden = true;
+    els.readScreen.hidden = true;
     notesUi.hide();
     if (!readerOpen() || current.id !== id) showReader(id);
     return;
@@ -539,13 +815,19 @@ function routeTo(hash) {
   if (notes) {
     els.home.hidden = true;
     els.browse.hidden = true;
+    els.readScreen.hidden = true;
     notesUi.show(decodeURIComponent(notes[1]));
   } else if (hash === '#/add') {
     notesUi.hide();
+    els.readScreen.hidden = true;
     showBrowse();
+  } else if (hash === '#/read') {
+    notesUi.hide();
+    showRead();
   } else {
     notesUi.hide();
     els.browse.hidden = true;
+    els.readScreen.hidden = true;
     els.home.hidden = false;
     renderHome();
   }
@@ -566,6 +848,7 @@ async function showReader(id) {
   closeSheet();
   els.home.hidden = true;
   els.browse.hidden = true;
+  els.readScreen.hidden = true;
   if (notesUi) notesUi.hide();
   els.reader.hidden = false;
   setBars(true);
@@ -678,7 +961,8 @@ function openReaderSheet() {
   els.sheetTitle.textContent = current.name;
   els.sheetActions.innerHTML = `
     <button class="btn ghost wide" type="button" data-ract="notes">${nc ? `Notes and takeaways (${nc})` : 'Notes and takeaways'}</button>
-    <button class="btn ghost wide" type="button" data-ract="unlist">Remove from my reading list</button>`;
+    <button class="btn ghost wide" type="button" data-ract="unlist">Remove from my reading list</button>
+    ${isReadBook(progress.get(id)) ? '<button class="btn ghost wide" type="button" data-ract="unread">Remove from Read books</button>' : ''}`;
   els.sheet.hidden = false;
 }
 
@@ -705,6 +989,7 @@ els.sheetActions.addEventListener('click', (e) => {
   closeSheet();
   if (r.dataset.ract === 'notes') nav(`#/notes/${encodeURIComponent(id)}`);
   else if (r.dataset.ract === 'unlist') { removeFromList(id); goHomeAll(); }
+  else if (r.dataset.ract === 'unread') { removeFromRead(id); updateDoneButton(); }
 });
 els.readerMore.addEventListener('click', openReaderSheet);
 els.backToPlace.addEventListener('click', () => { if (current.keepPlace) goTo(current.keepPlace); });
@@ -761,15 +1046,17 @@ els.pageInfo.addEventListener('click', () => {
   });
 });
 els.markDone.addEventListener('click', () => {
+  if (!current.id) return;
   const r = progress.get(current.id);
   const nowDone = !(r && r.done);
-  progress.markDone(current.id, nowDone, current.name);
   if (nowDone) {
-    toast('Well done! Moved to Done.');
+    const now = finishBook(current.id, current.name);
+    toast(now ? 'Well done! Moved to Done and added to Read books.' : 'Well done! Moved to Done. The file moves to the Read folder when you are online.', 5000);
     els.back.click();
   } else {
+    readAgain(current.id, current.name);
     updateDoneButton();
-    toast('Back on the reading list.');
+    toast('Back on your reading list. It stays in Read books too.');
   }
 });
 
@@ -835,6 +1122,20 @@ if ('ResizeObserver' in window) new ResizeObserver(redrawSoon).observe(els.scrol
 window.addEventListener('hashchange', route);
 window.addEventListener('popstate', route);
 window.addEventListener('online', () => { renderHome(); if (source.isConnected()) { progress.sync(); refreshList(); } });
+els.readBooksBtn.addEventListener('click', () => nav('#/read'));
+els.readBack.addEventListener('click', navBack);
+els.readList.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-takeaways]');
+  if (t) { e.stopPropagation(); nav(`#/notes/${encodeURIComponent(t.dataset.takeaways)}`); return; }
+  const row = e.target.closest('[data-readbook]');
+  if (row) openReadSheet(row.dataset.readbook);
+});
+els.readInfo.addEventListener('click', (e) => {
+  if (!e.target.closest('[data-showfile]')) return;
+  els.sheetTitle.textContent = READ_LIST_FILE_NAME;
+  els.sheetActions.innerHTML = `<pre class="file-text">${esc(readListText())}</pre>`;
+  els.sheet.hidden = false;
+});
 window.addEventListener('offline', renderHome);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') progress.sync();

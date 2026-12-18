@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1f4e5f">
   <title>My Books</title>
-  <meta name="claude:search" content="A personal book reading app. It keeps a reading list chosen from PDF books in a Google Drive folder, opens each book at the page where reading stopped, keeps a Done list, and holds typed, handwritten and voice notes per book on a Takeaways page. It works offline like a phone app, with a teal top bar, white cards and a page-by-page PDF reader.">
+  <meta name="claude:search" content="A personal book reading app. It keeps a reading list chosen from PDF books in a Google Drive folder, opens each book at the page where reading stopped, keeps a Done list, and holds typed, handwritten and voice notes per book on a Takeaways page. Finished books move to a Read folder in Drive and stay on a Read books list with start and finish dates. It works offline like a phone app, with a teal top bar, white cards and a page-by-page PDF reader.">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -43,7 +43,10 @@
       </div>
       <div id="reading-list"></div>
 
-      <h2 class="section-title" id="done-title">Done</h2>
+      <div class="section-head" id="done-head" hidden>
+        <h2 class="section-title" id="done-title">Done</h2>
+        <button id="read-books-btn" class="btn small ghost" type="button" hidden>Read books ›</button>
+      </div>
       <div id="done-list"></div>
 
       <footer class="foot" id="foot"></footer>
@@ -64,6 +67,23 @@
         <input id="browse-search" type="search" placeholder="Search the Books folder" autocomplete="off">
       </div>
       <div id="browse-list"></div>
+    </div>
+  </section>
+
+  <!-- Screen: Read books (every book you finished) -->
+  <section id="read-screen" class="screen" hidden>
+    <header class="topbar">
+      <button id="read-back" class="icon-btn" type="button" aria-label="Back" title="Back">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+      </button>
+      <div class="head-text">
+        <h1>Read books</h1>
+        <div id="read-count" class="head-sub"></div>
+      </div>
+    </header>
+    <div class="wrap">
+      <div id="read-info" class="sync-line"></div>
+      <div id="read-list"></div>
     </div>
   </section>
 
