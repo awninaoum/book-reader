@@ -2,7 +2,7 @@
 // When you change any file, raise APP_VERSION here AND CACHE in sw.js (same number),
 // so phones pick up the new version.
 
-export const APP_VERSION = '4';
+export const APP_VERSION = '5';
 
 // Google sign-in (public value, safe to keep in the code; it is not a secret).
 export const CLIENT_ID =
@@ -28,6 +28,10 @@ export const SCOPE_VERSION = 3;
 
 // The folder inside Books where finished books go.
 export const READ_FOLDER_NAME = 'Read';
+
+// The folder inside Books where new books go: free copies the app finds,
+// and PDFs you share to the app (from WhatsApp, for example).
+export const NEW_BOOKS_FOLDER_NAME = 'New books';
 
 // The readable list of finished books, kept in the Book notes folder.
 export const READ_LIST_FILE_NAME = 'Read books.txt';

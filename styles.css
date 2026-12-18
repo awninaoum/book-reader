@@ -233,3 +233,49 @@ button { font: inherit; cursor: pointer; }
 .read-row .row-sub.now { color: var(--brand, #1f4e5f); }
 #read-books-btn { text-align: center; }
 .file-text { white-space: pre-wrap; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.45; background: #f6f8f9; border-radius: 10px; padding: 12px; margin: 0; max-height: 55vh; overflow: auto; }
+
+/* Version 5: Find a book, shared PDFs, Wish list */
+.head-btns { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.find-form { display: flex; gap: 8px; margin: 4px 0 10px; }
+.find-form input { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.find-status { font-size: 15px; color: var(--muted); margin: 6px 2px 12px; line-height: 1.45; }
+.find-status:empty { display: none; }
+.find-status.warn { color: #7a4b00; background: #fff7e0; border: 1px solid #f0dfa6; border-radius: 12px; padding: 10px 12px; }
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--bar); border-top-color: var(--brand); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+.from-card { background: #e8f2f6; border: 1px solid #c4dbe5; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+.from-label { font-size: 12px; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: .04em; }
+.from-text { margin-top: 2px; overflow-wrap: anywhere; }
+.from-link { display: inline-block; margin-top: 4px; font-size: 14px; font-weight: 600; color: var(--brand-2); }
+.samples { background: #fff; border: 1px dashed var(--line); border-radius: 12px; padding: 10px; margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.samples-label { width: 100%; font-size: 13px; color: var(--muted); }
+.guess-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; display: grid; gap: 12px; }
+.guess-label { font-size: 13px; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: .04em; }
+.guess-main { display: flex; gap: 14px; align-items: flex-start; }
+.guess-text { flex: 1; min-width: 0; }
+.guess-title { font-size: 19px; font-weight: 700; line-height: 1.25; }
+.guess-author { margin-top: 4px; color: var(--text); }
+.guess-year { margin-top: 2px; font-size: 14px; color: var(--muted); }
+.guess-msg { line-height: 1.45; }
+.guess-msg .bar { margin-top: 10px; }
+.cover { flex: none; width: 64px; height: 92px; border-radius: 6px; overflow: hidden; background: #dfe8ec; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+.cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cover.big { width: 92px; height: 134px; }
+.cover.small { width: 38px; height: 54px; border-radius: 4px; }
+.cover.none { background: linear-gradient(160deg, var(--brand-2), var(--brand)); color: #fff; font-weight: 700; font-size: 24px; }
+.cover.small.none { font-size: 16px; }
+.other-title { margin: 16px 4px 8px; }
+.pick-row, .wish-row, .wish-mini { gap: 12px; }
+.small-hint { font-size: 13px; }
+.btn.wide + .btn.wide, .guess-card + .btn.wide { margin-top: 8px; }
+a.btn { display: block; text-decoration: none; }
+.shared-card { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin-bottom: 10px; }
+.shared-icon { flex: none; width: 46px; height: 58px; border-radius: 6px; background: #b3261e; color: #fff; font-weight: 800; font-size: 13px; display: flex; align-items: center; justify-content: center; }
+.shared-main { flex: 1; min-width: 0; }
+.shared-label { font-size: 12px; color: var(--muted); }
+.shared-name { width: 100%; font: inherit; font-size: 16px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; margin: 2px 0 4px; }
+.wish-row { align-items: flex-start; }
+.wish-links { display: grid; gap: 4px; margin-top: 8px; }
+.wish-links a { color: var(--brand-2); font-weight: 600; font-size: 14px; }
+#wish-find { margin: 0 0 14px; }
+#share-banner .banner { margin-bottom: 10px; }
+.wish-row, .pick-row, .wish-mini { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; }

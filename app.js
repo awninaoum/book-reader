@@ -2,10 +2,12 @@
 
 import { APP_VERSION, LOOSE_GROUP_NAME, READ_FOLDER_NAME, READ_LIST_FILE_NAME, NOTES_FOLDER_NAME, isDemoMode } from './config.js';
 import { driveSource, prepare as prepareGoogle, AuthNeeded, needsNewPermission } from './drive.js';
-import { demoSource, sampleProgress } from './demo.js';
+import { demoSource, sampleProgress, demoFinder } from './demo.js';
 import { ProgressStore, finishesOf, isReadBook } from './progress.js';
 import { makeKeys, readJson, writeJson, savePdf, getPdf, deletePdf, listSavedIds, askToKeepStorage } from './storage.js';
 import { setupNotes } from './notes.js';
+import { setupAdding } from './adding.js';
+import * as realFinder from './finder.js';
 
 const DEMO = isDemoMode();
 const source = DEMO ? demoSource : driveSource;
@@ -15,6 +17,7 @@ const keys = makeKeys(KEY_PREFIX);
 if (DEMO && !localStorage.getItem(keys.progress)) writeJson(keys.progress, sampleProgress());
 
 let notesUi = null; // set up below, once the page parts are known
+let adding = null; // Find a book, shared PDFs and the Wish list (version 5)
 const progress = new ProgressStore(
   keys.progress,
   source,
@@ -23,8 +26,9 @@ const progress = new ProgressStore(
     if (!els.browse.hidden) renderBrowse();
     if (!els.readScreen.hidden) renderRead();
     if (notesUi) notesUi.rerender();
+    if (adding) adding.rerender();
   },
-  () => { if (notesUi) notesUi.syncFiles(); processMoves(); syncReadList(); },
+  () => { if (notesUi) notesUi.syncFiles(); processMoves(); syncReadList(); if (adding) adding.processQueue(); },
 );
 
 const state = {
@@ -50,7 +54,7 @@ const els = {
   prev: $('prev'), next: $('next'), pageInfo: $('page-info'), markDone: $('mark-done'),
   sheet: $('sheet'), sheetTitle: $('sheet-title'), sheetActions: $('sheet-actions'), sheetClose: $('sheet-close'),
   toast: $('toast'),
-  addBooks: $('add-books'), browse: $('browse'), browseBack: $('browse-back'),
+  addBooks: $('add-books'), findBook: $('find-book'), browse: $('browse'), browseBack: $('browse-back'),
   browseSearch: $('browse-search'), browseList: $('browse-list'),
   readerMore: $('reader-more'), backToPlace: $('back-to-place'),
   doneHead: $('done-head'), readBooksBtn: $('read-books-btn'),
@@ -281,6 +285,7 @@ function renderHome() {
     ? done.map((b) => rowHtml(b, recs[b.id])).join('')
     : (readCount ? '<p class="empty">No finished book on your list right now.</p>' : '');
 
+  if (adding) adding.renderHome();
   els.foot.textContent = `Version ${APP_VERSION}${DEMO ? ' · sample mode' : ''}`;
 }
 
@@ -808,11 +813,20 @@ function routeTo(hash) {
     els.browse.hidden = true;
     els.readScreen.hidden = true;
     notesUi.hide();
+    if (adding) adding.hide();
     if (!readerOpen() || current.id !== id) showReader(id);
     return;
   }
   if (readerOpen()) leaveReader();
-  if (notes) {
+  const add = hash.match(/^#\/(find|shared|wish)(?:\/(.+))?$/);
+  if (adding) adding.hide();
+  if (add) {
+    els.home.hidden = true;
+    els.browse.hidden = true;
+    els.readScreen.hidden = true;
+    notesUi.hide();
+    adding.show(add[1], add[2] ? decodeURIComponent(add[2]) : null);
+  } else if (notes) {
     els.home.hidden = true;
     els.browse.hidden = true;
     els.readScreen.hidden = true;
@@ -850,6 +864,7 @@ async function showReader(id) {
   els.browse.hidden = true;
   els.readScreen.hidden = true;
   if (notesUi) notesUi.hide();
+  if (adding) adding.hide();
   els.reader.hidden = false;
   setBars(true);
   window.scrollTo(0, 0);
@@ -1121,7 +1136,7 @@ if ('ResizeObserver' in window) new ResizeObserver(redrawSoon).observe(els.scrol
 
 window.addEventListener('hashchange', route);
 window.addEventListener('popstate', route);
-window.addEventListener('online', () => { renderHome(); if (source.isConnected()) { progress.sync(); refreshList(); } });
+window.addEventListener('online', () => { renderHome(); if (source.isConnected()) { progress.sync(); refreshList(); adding.processQueue(); } });
 els.readBooksBtn.addEventListener('click', () => nav('#/read'));
 els.readBack.addEventListener('click', navBack);
 els.readList.addEventListener('click', (e) => {
@@ -1156,6 +1171,40 @@ notesUi = setupNotes({
   onScreenBack: navBack,
 });
 
+// A book saved to Books > New books (a free copy, or a PDF you shared):
+// it goes on the book list and your reading list, and stays on this device.
+async function addUploadedBook(book, blob) {
+  if (!state.books.some((b) => b.id === book.id)) state.books.push(book);
+  writeJson(keys.books, { fetchedAt: Date.now(), books: state.books });
+  try {
+    await savePdf(book.id, blob, { modifiedTime: book.modifiedTime });
+    state.saved.add(book.id);
+    askToKeepStorage();
+  } catch (_) { /* it can still be downloaded from Drive */ }
+  progress.update(book.id, { inList: true, name: book.name });
+  renderHome();
+}
+
+adding = setupAdding({
+  progress,
+  source,
+  finder: DEMO ? demoFinder : realFinder,
+  demo: DEMO,
+  toast,
+  esc,
+  nav,
+  navBack,
+  keyPrefix: KEY_PREFIX,
+  getBooks: () => state.books,
+  addUploadedBook,
+  openBook: (id) => openBookFromTap(id),
+  addToList: (id) => addToList(id),
+  inList,
+  onChange: () => { if (!readerOpen()) renderHome(); },
+});
+
+els.findBook.addEventListener('click', () => nav('#/find'));
+
 async function start() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -1169,11 +1218,20 @@ async function start() {
   }
   try { state.saved = await listSavedIds(); } catch (_) { state.saved = new Set(); }
   renderHome();
+  // Opened from the phone's Share menu: take what was shared, then clean the address.
+  const params = new URLSearchParams(location.search);
+  let shareRoute = null;
+  if (params.get('share')) {
+    try { shareRoute = await adding.receiveShare(params); } catch (err) { toast('The share did not come through. Please try again.'); }
+    try { history.replaceState({ depth: 0 }, '', location.pathname); } catch (_) {}
+  }
   if (!DEMO && !history.state) history.replaceState({ depth: 0 }, '', location.href);
-  route();
+  if (shareRoute) nav(shareRoute);
+  else route();
   if (source.isConnected() && navigator.onLine) {
     refreshList();
     progress.sync();
+    adding.processQueue();
   }
 }
 

@@ -2,7 +2,8 @@
 // Books folder. Nothing here touches Google Drive.
 
 import { makeBook } from './drive.js';
-import { readJson, writeJson } from './storage.js';
+import { readJson, writeJson, getPdf } from './storage.js';
+import { NEW_BOOKS_FOLDER_NAME } from './config.js';
 
 const SAMPLE_BOOKS = [
   { id: 'demo-pumps', file: 'demo/sample-pumps.pdf', name: 'Centrifugal Pumps Guide (sample).pdf', path: ['01 Engineering', 'Rotating equipment'], size: 0 },
@@ -13,6 +14,9 @@ const SAMPLE_BOOKS = [
 ];
 
 const files = Object.fromEntries(SAMPLE_BOOKS.map((b) => [b.id, b.file]));
+
+// Books "saved to Drive" in the preview (Books > New books), kept on this device.
+const ADDED_KEY = 'bookreader.demo5.added';
 
 // Where each sample book sits now (finished books move to Read), kept on this device.
 const PLACES_KEY = 'bookreader.demo4.places';
@@ -60,13 +64,32 @@ export const demoSource = {
 
   async listBooks() {
     await new Promise((r) => setTimeout(r, 300));
-    return SAMPLE_BOOKS.map((b) => {
+    const list = SAMPLE_BOOKS.map((b) => {
       const path = pathFor(b);
       return makeBook(b.id, { name: b.name, size: b.size, modifiedTime: null }, path, folderId(path), b.id);
     });
+    for (const a of readJson(ADDED_KEY, [])) {
+      const path = pathFor({ id: a.id, path: [NEW_BOOKS_FOLDER_NAME] });
+      list.push(makeBook(a.id, { name: a.name, size: a.size, modifiedTime: null }, path, folderId(path), a.id));
+    }
+    return list;
+  },
+
+  // Pretend upload to Books > New books: the file stays on this device only.
+  async uploadBook(blob, fileName, onProgress) {
+    for (let i = 1; i <= 5; i++) { onProgress && onProgress(i / 5); await new Promise((r) => setTimeout(r, 150)); }
+    const id = `demo-new-${Date.now().toString(36)}`;
+    const name = /\.pdf$/i.test(fileName) ? fileName : `${fileName}.pdf`;
+    writeJson(ADDED_KEY, [...readJson(ADDED_KEY, []), { id, name, size: blob.size }]);
+    return makeBook(id, { name, size: blob.size, modifiedTime: null }, [NEW_BOOKS_FOLDER_NAME], folderId([NEW_BOOKS_FOLDER_NAME]), id);
   },
 
   async downloadBook(book, onProgress) {
+    if (!files[book.id]) {
+      const rec = await getPdf(book.id);
+      if (rec && rec.blob) return rec.blob;
+      throw new Error('This sample book was only kept on this device and is gone now.');
+    }
     const res = await fetch(files[book.id]);
     if (!res.ok) throw new Error('Sample book is missing');
     const blob = await res.blob();
@@ -126,4 +149,52 @@ export const demoSource = {
   },
   // The readable Read books list, kept here so the preview can show it.
   async writeReadList(text) { this._readList = text; return 'demo-read-list'; },
+};
+
+// ---------- a pretend library for the preview (no internet needed) ----------
+
+const CATALOGUE = [
+  { olKey: '/works/OL66554W', title: 'Pride and Prejudice', author: 'Jane Austen', year: 1813, access: 'public', ia: ['prideprejudice00aust'], freePdf: 'demo/sample-free.pdf', words: 'pride prejudice jane austen' },
+  { olKey: '/works/OL17930368W', title: 'Atomic Habits', author: 'James Clear', year: 2016, access: 'no_ebook', ia: [], words: 'atomic habits james clear tiny changes' },
+  { olKey: '/works/OL24215417W', title: 'Atomic Habits Workbook', author: 'Sample Press', year: 2021, access: 'no_ebook', ia: [], words: 'atomic habits workbook' },
+  { olKey: '/works/OL2010879W', title: 'The Goal', author: 'Eliyahu M. Goldratt, Jeff Cox', year: 1984, access: 'borrowable', ia: [], words: 'goal process ongoing improvement goldratt' },
+  { olKey: '/works/OL1168007W', title: 'The Art of War', author: 'Sun Tzu', year: -500, access: 'no_ebook', ia: [], gutenberg: 'https://www.gutenberg.org/ebooks/132', words: 'art war sun tzu' },
+  { olKey: '/works/OL3335296W', title: "Shigley's Mechanical Engineering Design", author: 'Richard G. Budynas', year: 1963, access: 'no_ebook', ia: [], words: 'shigley mechanical engineering design budynas' },
+];
+
+function score(entry, q) {
+  const words = String(q).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 2);
+  if (!words.length) return 0;
+  const hits = words.filter((w) => entry.words.includes(w) || entry.title.toLowerCase().includes(w)).length;
+  return hits / words.length;
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const strip = ({ words, freePdf, gutenberg, ...b }) => ({ ...b, cover: null });
+
+export const demoFinder = {
+  async searchFirst(queries) {
+    await wait(500);
+    for (const q of queries) {
+      const found = CATALOGUE.map((e) => [e, score(e, q)]).filter(([, s]) => s >= 0.5).sort((a, b) => b[1] - a[1]).map(([e]) => strip(e));
+      if (found.length) return { query: q, books: found };
+    }
+    return { query: queries[0] || '', books: [] };
+  },
+  async bookFromLink() { return null; },
+  async videoInfo() { await wait(300); return { title: 'Atomic Habits by James Clear | Animated Book Summary', channel: 'Sample channel' }; },
+  async findFreeCopy(book) {
+    await wait(700);
+    const e = CATALOGUE.find((x) => x.olKey === book.olKey);
+    if (e && e.freePdf) return { kind: 'pdf', source: 'Internet Archive', url: e.freePdf, pageUrl: 'https://archive.org/details/prideprejudice00aust', size: 7000 };
+    if (e && e.gutenberg) return { kind: 'online', source: 'Project Gutenberg', url: e.gutenberg };
+    return null;
+  },
+  async downloadPdf(url, onProgress) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Sample file is missing');
+    const blob = await res.blob();
+    for (let i = 1; i <= 5; i++) { onProgress && onProgress(i / 5); await wait(150); }
+    return new Blob([blob], { type: 'application/pdf' });
+  },
 };

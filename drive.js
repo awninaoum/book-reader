@@ -5,7 +5,7 @@
 // it moves a book you mark as done into Books > Read (and back if you read it again).
 // It never deletes or changes a book.
 
-import { CLIENT_ID, SCOPES, SCOPE_VERSION, BOOKS_FOLDER_ID, PROGRESS_FILE_NAME, LOOSE_GROUP_NAME, NOTES_FOLDER_NAME, READ_FOLDER_NAME, READ_LIST_FILE_NAME } from './config.js';
+import { CLIENT_ID, SCOPES, SCOPE_VERSION, BOOKS_FOLDER_ID, PROGRESS_FILE_NAME, LOOSE_GROUP_NAME, NOTES_FOLDER_NAME, READ_FOLDER_NAME, READ_LIST_FILE_NAME, NEW_BOOKS_FOLDER_NAME } from './config.js';
 import { readJson, writeJson } from './storage.js';
 
 const API = 'https://www.googleapis.com/drive/v3';
@@ -19,6 +19,7 @@ const SCOPE_KEY = 'bookreader.scopeVersion';
 const NOTE_FOLDERS_KEY = 'bookreader.noteFolders'; // { root, books: { bookId: folderId }, takeaways: { bookId: fileId } }
 const READ_FOLDER_KEY = 'bookreader.readFolderId';
 const READ_LIST_KEY = 'bookreader.readListFileId';
+const NEW_BOOKS_KEY = 'bookreader.newBooksFolderId';
 
 export class AuthNeeded extends Error {
   constructor(msg = 'Please connect to Google Drive') { super(msg); this.name = 'AuthNeeded'; }
@@ -330,7 +331,77 @@ export const driveSource = {
   knownReadListFile() {
     return readJson(READ_LIST_KEY, null);
   },
+
+  // ---- adding a new book (a free copy, or a PDF you shared) ----
+
+  // Saves a PDF into Books > New books (made the first time it is needed)
+  // and returns it as a book for the list.
+  async uploadBook(blob, fileName, onProgress) {
+    const folderId = await ensureNewBooksFolder();
+    const name = /\.pdf$/i.test(fileName) ? fileName : `${fileName}.pdf`;
+    const meta = { name, parents: [folderId], mimeType: PDF };
+    const f = await uploadLarge(meta, blob, PDF, onProgress);
+    return makeBook(f.id, { name: f.name || name, size: f.size || blob.size, modifiedTime: f.modifiedTime || null }, [NEW_BOOKS_FOLDER_NAME], folderId, f.id);
+  },
 };
+
+async function ensureNewBooksFolder() {
+  let id = readJson(NEW_BOOKS_KEY, null);
+  if (id && (await stillThere(id))) {
+    const f = await api(`${API}/files/${encodeURIComponent(id)}?fields=parents`);
+    if ((f.parents || []).includes(BOOKS_FOLDER_ID)) return id;
+  }
+  id = await findOne(`mimeType = '${FOLDER}' and name = '${q(NEW_BOOKS_FOLDER_NAME)}' and '${q(BOOKS_FOLDER_ID)}' in parents`);
+  if (!id) id = await createFolder(NEW_BOOKS_FOLDER_NAME, BOOKS_FOLDER_ID, { bookReader: 'newBooksFolder' });
+  writeJson(NEW_BOOKS_KEY, id);
+  verified.add(id);
+  return id;
+}
+
+// A "resumable" upload: Drive's way for big files. The file goes in one piece,
+// with a progress bar. Small files use the simple way if this one is refused.
+async function uploadLarge(meta, blob, mime, onProgress) {
+  if (!tokenValid()) throw new AuthNeeded();
+  const start = await fetch(`${UPLOAD}/files?uploadType=resumable&fields=id,name,size,modifiedTime&supportsAllDrives=true`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token.value}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': mime,
+      'X-Upload-Content-Length': String(blob.size),
+    },
+    body: JSON.stringify(meta),
+  });
+  if (start.status === 401) { token = null; localStorage.removeItem(TOKEN_KEY); throw new AuthNeeded(); }
+  const where = start.ok ? start.headers.get('Location') : null;
+  if (!where) {
+    if (blob.size <= 5 * 1024 * 1024) {
+      const id = await uploadNew(meta, blob, mime);
+      onProgress && onProgress(1);
+      return { id, name: meta.name, size: blob.size };
+    }
+    throw new Error(`Google Drive did not accept the upload (${start.status}).`);
+  }
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', where);
+    x.setRequestHeader('Content-Type', mime);
+    x.upload.onprogress = (e) => { if (onProgress && e.lengthComputable) onProgress(e.loaded / e.total); };
+    x.onload = () => {
+      if (x.status >= 200 && x.status < 300) {
+        try { resolve(JSON.parse(x.responseText)); } catch (_) { reject(new Error('Google Drive sent an answer the app could not read.')); }
+      } else if (x.status === 401) {
+        reject(new AuthNeeded());
+      } else {
+        const err = new Error(`Google Drive answered ${x.status} while saving the book.`);
+        err.status = x.status;
+        reject(err);
+      }
+    };
+    x.onerror = () => reject(new Error('The upload stopped. Check the internet connection and try again.'));
+    x.send(blob);
+  });
+}
 
 // ---- helpers for the Read folder ----
 

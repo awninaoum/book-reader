@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1f4e5f">
   <title>My Books</title>
-  <meta name="claude:search" content="A personal book reading app. It keeps a reading list chosen from PDF books in a Google Drive folder, opens each book at the page where reading stopped, keeps a Done list, and holds typed, handwritten and voice notes per book on a Takeaways page. Finished books move to a Read folder in Drive and stay on a Read books list with start and finish dates. It works offline like a phone app, with a teal top bar, white cards and a page-by-page PDF reader.">
+  <meta name="claude:search" content="A personal book reading app. It keeps a reading list chosen from PDF books in a Google Drive folder, opens each book at the page where reading stopped, keeps a Done list, and holds typed, handwritten and voice notes per book on a Takeaways page. Finished books move to a Read folder in Drive and stay on a Read books list with start and finish dates. Books can be shared to the app from other apps: it finds the book, saves a free legal copy to Drive when there is one, or keeps it on a Wish list. It works offline like a phone app, with a teal top bar, white cards and a page-by-page PDF reader.">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -30,6 +30,7 @@
         <button id="connect-btn" class="btn" type="button">Connect</button>
       </div>
       <div id="sync-line" class="sync-line" aria-live="polite"></div>
+      <div id="share-banner"></div>
 
       <div id="continue"></div>
 
@@ -39,7 +40,10 @@
 
       <div class="section-head">
         <h2 class="section-title">My reading list</h2>
-        <button id="add-books" class="btn small" type="button">+ Add books</button>
+        <div class="head-btns">
+          <button id="find-book" class="btn small ghost" type="button">Find a book</button>
+          <button id="add-books" class="btn small" type="button">+ Add books</button>
+        </div>
       </div>
       <div id="reading-list"></div>
 
@@ -48,6 +52,8 @@
         <button id="read-books-btn" class="btn small ghost" type="button" hidden>Read books ›</button>
       </div>
       <div id="done-list"></div>
+
+      <div id="wish-home"></div>
 
       <footer class="foot" id="foot"></footer>
     </div>
@@ -67,6 +73,57 @@
         <input id="browse-search" type="search" placeholder="Search the Books folder" autocomplete="off">
       </div>
       <div id="browse-list"></div>
+    </div>
+  </section>
+
+  <!-- Screen: Find a book (by name, link or YouTube video), version 5 -->
+  <section id="find-screen" class="screen" hidden>
+    <header class="topbar">
+      <button id="find-back" class="icon-btn" type="button" aria-label="Back" title="Back">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+      </button>
+      <h1>Find a book</h1>
+    </header>
+    <div class="wrap">
+      <div id="find-from"></div>
+      <form id="find-form" class="find-form">
+        <input id="find-input" type="search" placeholder="Book name, author, or a link" autocomplete="off" enterkeyhint="search">
+        <button class="btn" type="submit">Search</button>
+      </form>
+      <div id="find-samples"></div>
+      <div id="find-status" class="find-status" aria-live="polite"></div>
+      <div id="find-results"></div>
+    </div>
+  </section>
+
+  <!-- Screen: PDF files shared to the app (from WhatsApp, for example) -->
+  <section id="shared-screen" class="screen" hidden>
+    <header class="topbar">
+      <button id="shared-back" class="icon-btn" type="button" aria-label="Back" title="Back">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+      </button>
+      <h1>Add a shared book</h1>
+    </header>
+    <div class="wrap">
+      <div id="shared-body"></div>
+    </div>
+  </section>
+
+  <!-- Screen: Wish list (books with no free copy) -->
+  <section id="wish-screen" class="screen" hidden>
+    <header class="topbar">
+      <button id="wish-back" class="icon-btn" type="button" aria-label="Back" title="Back">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+      </button>
+      <div class="head-text">
+        <h1>Wish list</h1>
+        <div id="wish-count" class="head-sub"></div>
+      </div>
+    </header>
+    <div class="wrap">
+      <p class="hint">Books you want that have no free copy. Each one has a link to borrow or buy it. To add one, tap <b>Find a book</b>, or share a link or video to My Books.</p>
+      <button id="wish-find" class="btn wide" type="button">Find a book</button>
+      <div id="wish-list"></div>
     </div>
   </section>
 

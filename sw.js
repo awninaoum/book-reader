@@ -1,6 +1,8 @@
 // Keeps the app working without internet.
 // When you change any file, raise CACHE here AND APP_VERSION in config.js (same number).
-const CACHE = 'books-v4';
+const CACHE = 'books-v5';
+// Shared PDFs wait here until the app saves them to Drive (not cleared by updates).
+const SHARES = 'book-shares';
 
 const PRECACHE = [
   './',
@@ -14,6 +16,8 @@ const PRECACHE = [
   './progress.js',
   './reader.js',
   './notes.js',
+  './finder.js',
+  './adding.js',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -52,10 +56,48 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Something shared to the app from another app's Share menu (Android).
+// PDF files are kept in the SHARES cache; the words and link go to the app in
+// its address, and the app takes it from there.
+async function receiveShare(request) {
+  const params = new URLSearchParams({ share: '1' });
+  try {
+    const form = await request.formData();
+    for (const k of ['title', 'text', 'url']) {
+      const v = form.get(k);
+      if (v) params.set(k, String(v).slice(0, 2000));
+    }
+    const files = form.getAll('pdf').filter((f) => f && typeof f === 'object' && f.size);
+    if (files.length) {
+      const cache = await caches.open(SHARES);
+      const ids = [];
+      for (const f of files.slice(0, 10)) {
+        const id = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+        await cache.put(new Request(`./shared/${id}`), new Response(f, {
+          headers: {
+            'Content-Type': f.type || 'application/pdf',
+            'X-File-Name': encodeURIComponent(f.name || 'Shared book.pdf'),
+            'X-Shared-At': String(Date.now()),
+          },
+        }));
+        ids.push(id);
+      }
+      params.set('files', ids.join(','));
+    }
+  } catch (_) {
+    params.set('error', '1');
+  }
+  return Response.redirect(`./?${params}`, 303);
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  if (req.method === 'POST' && url.origin === self.location.origin && url.pathname.endsWith('/share-target')) {
+    event.respondWith(receiveShare(req));
+    return;
+  }
+  if (req.method !== 'GET') return;
   // Google sign-in and Drive always go straight to the internet.
   if (url.origin !== self.location.origin) return;
 

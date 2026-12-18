@@ -14,13 +14,15 @@ import { readJson, writeJson } from './storage.js';
 //                        moveError              why the last move did not work,
 //                        home: { parentId, group, subpath }  where it was before Books > Read } },
 //   notes: { [bookId]: { [noteId]: { id, page, type: 'text'|'ink'|'voice', text, mime, seconds,
-//                                    mediaFileId, mediaTrashed, deleted, createdAt, updatedAt } } }
+//                                    mediaFileId, mediaTrashed, deleted, createdAt, updatedAt } } },
+//   wish: { [wishId]: { id, title, author, year, cover, olKey, from: { kind, text, url },
+//                       gutenbergUrl, addedAt, updatedAt, deleted } }   the Wish list (version 5)
 // }
 // A handwriting picture or voice clip is kept on the device (storage.js) and
 // copied to the Book notes folder in Drive; mediaFileId is its Drive file.
 
 export function emptyProgress() {
-  return { version: 1, books: {}, notes: {} };
+  return { version: 1, books: {}, notes: {}, wish: {} };
 }
 
 function normalise(data) {
@@ -34,6 +36,9 @@ function normalise(data) {
         for (const n of items) if (n && n.id) byId[n.id] = n;
         p.notes[bookId] = byId;
       }
+    }
+    if (data.wish && typeof data.wish === 'object') {
+      for (const w of Object.values(data.wish)) if (w && w.id) p.wish[w.id] = w;
     }
   }
   return p;
@@ -98,6 +103,12 @@ export function mergeProgress(a, b) {
     else out.books[id] = (y.updatedAt || 0) > (x.updatedAt || 0) ? y : x;
   }
   out.notes = mergeNotes(A.notes, B.notes);
+  // Wish list: for each book, the copy changed last wins (a removal is kept as deleted).
+  for (const id of new Set([...Object.keys(A.wish), ...Object.keys(B.wish)])) {
+    const x = A.wish[id];
+    const y = B.wish[id];
+    out.wish[id] = !x ? y : !y ? x : ((y.updatedAt || 0) > (x.updatedAt || 0) ? y : x);
+  }
   return out;
 }
 
@@ -147,6 +158,34 @@ export class ProgressStore {
     this.data.books[bookId] = { ...old, ...changes, updatedAt: now };
     this._changed();
     return this.data.books[bookId];
+  }
+
+  // ---- Wish list (books with no free copy yet) ----
+
+  wishList() {
+    return Object.values(this.data.wish || {})
+      .filter((w) => !w.deleted)
+      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  }
+
+  getWish(id) {
+    return (this.data.wish || {})[id] || null;
+  }
+
+  saveWish(item) {
+    const now = Date.now();
+    if (!this.data.wish) this.data.wish = {};
+    const old = this.data.wish[item.id] || { addedAt: now };
+    this.data.wish[item.id] = { ...old, ...item, deleted: false, updatedAt: Math.max(now, (old.updatedAt || 0) + 1) };
+    this._changed();
+    return this.data.wish[item.id];
+  }
+
+  removeWish(id) {
+    const old = this.getWish(id);
+    if (!old) return;
+    this.data.wish[id] = { ...old, deleted: true, updatedAt: Math.max(Date.now(), (old.updatedAt || 0) + 1) };
+    this._changed();
   }
 
   // ---- notes ----
