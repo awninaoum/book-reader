@@ -6,15 +6,18 @@
 // - No free copy: the book goes on the Wish list, with links to borrow or buy it.
 // - A PDF shared to the app (from WhatsApp, for example) is saved to Books > New books.
 // Shares wait on this device until there is internet.
+// Version 6: for a YouTube video, Google's Gemini (with your own free key, kept on
+// this phone) lists the books the video names, and you tick the ones you want.
+// Without a key, or if Gemini fails, you can ask Claude or type the names.
 
-import { readShare, queriesFromTitle, coverUrl, libraryUrl, buyUrl, fileNameFor, sameBookName, LookupError } from './finder.js';
+import { readShare, queriesFromTitle, coverUrl, libraryUrl, buyUrl, fileNameFor, sameBookName, LookupError, matchScore, goodMatches, isListTitle, parseBookLines } from './finder.js';
 import { NEW_BOOKS_FOLDER_NAME } from './config.js';
 import { AuthNeeded } from './drive.js';
 
 const SHARES_CACHE = 'book-shares';
 
 export function setupAdding(opts) {
-  const { progress, source, finder, demo, toast, esc, nav, navBack, keyPrefix, getBooks, addUploadedBook, openBook, addToList, inList } = opts;
+  const { progress, source, finder, gemini, demo, toast, esc, nav, navBack, keyPrefix, getBooks, addUploadedBook, openBook, addToList, inList } = opts;
   const QUEUE_KEY = `${keyPrefix}.shares`;
   const $ = (id) => document.getElementById(id);
   const els = {
@@ -23,6 +26,7 @@ export function setupAdding(opts) {
     shared: $('shared-screen'), sharedBack: $('shared-back'), sharedBody: $('shared-body'),
     wish: $('wish-screen'), wishBack: $('wish-back'), wishCount: $('wish-count'), wishList: $('wish-list'), wishFind: $('wish-find'),
     shareBanner: $('share-banner'), wishHome: $('wish-home'),
+    geminiLine: $('gemini-line'), geminiScreen: $('gemini-screen'), geminiBack: $('gemini-back'), geminiBody: $('gemini-body'),
     sheet: $('sheet'), sheetTitle: $('sheet-title'), sheetActions: $('sheet-actions'),
   };
 
@@ -169,9 +173,13 @@ export function setupAdding(opts) {
     find.shareId = null;
     find.share = null;
     find.from = null;
+    find.list = null;
+    find.videoTitle = '';
+    find.geminiError = '';
     els.findResults.innerHTML = '';
     setStatus('');
     els.findInput.value = '';
+    renderGeminiLine();
     const item = arg ? queue().find((x) => x.id === arg && x.kind === 'text') : null;
     if (item) {
       find.shareId = item.id;
@@ -188,6 +196,7 @@ export function setupAdding(opts) {
     els.findSamples.innerHTML = `
       <div class="samples"><div class="samples-label">Preview: try what sharing does</div>
         <button class="btn small ghost" type="button" data-sample="yt">A YouTube video</button>
+        <button class="btn small ghost" type="button" data-sample="yt7">A video about 7 books</button>
         <button class="btn small ghost" type="button" data-sample="free">A free old book</button>
         <button class="btn small ghost" type="button" data-sample="link">An Amazon link</button>
         <button class="btn small ghost" type="button" data-sample="pdf">A PDF from WhatsApp</button>
@@ -209,6 +218,7 @@ export function setupAdding(opts) {
     }
     const samples = {
       yt: { title: 'Atomic Habits by James Clear | Animated Book Summary', text: 'https://youtu.be/PZ7lDrwYdZc' },
+      yt7: { title: 'The Only 7 Books You Need to Educate Yourself Like the Top 1%', text: 'https://youtu.be/Q0pAWZiV2GU' },
       free: { text: 'Pride and Prejudice' },
       link: { title: 'The Goal: A Process of Ongoing Improvement : Goldratt, Eliyahu M.: Amazon.com: Books', text: 'https://www.amazon.com/Goal-Process-Ongoing-Improvement/dp/0884271951' },
     };
@@ -240,20 +250,34 @@ export function setupAdding(opts) {
           return;
         }
       }
+      if (share.kind === 'list') { showList(share.items); return; }
       let queries = share.queries;
       if (share.kind === 'youtube') {
-        const info = share.videoTitle ? null : await finder.videoInfo(share.url);
-        if (run !== find.run) return;
-        if (info) {
-          find.from.text = info.title + (info.channel ? ` · ${info.channel}` : '');
-          els.findFrom.innerHTML = fromHtml();
-          queries = queriesFromTitle(info.title);
+        let videoTitle = share.videoTitle || '';
+        if (!videoTitle) {
+          const info = await finder.videoInfo(share.url);
+          if (run !== find.run) return;
+          if (info) {
+            videoTitle = info.title;
+            find.from.text = info.title + (info.channel ? ` · ${info.channel}` : '');
+            els.findFrom.innerHTML = fromHtml();
+            queries = queriesFromTitle(info.title);
+          }
         }
-        if (!queries.length) {
-          setStatus('I could not read the video\'s title. Type the book name from the video.', 'warn');
-          setTimeout(() => els.findInput.focus(), 80);
+        find.videoTitle = videoTitle;
+        if (gemini.hasKey()) {
+          if (await askGemini(share.url, run)) return;
+          if (run !== find.run) return;
+        }
+        if (isListTitle(videoTitle)) {
+          showSeveral(find.geminiError || 'This video is about several books, and its title does not say which.');
           return;
         }
+        if (!queries.length) {
+          showSeveral(find.geminiError || 'I could not read the video\'s title.');
+          return;
+        }
+        setStatus('<span class="spinner"></span> Looking up the video\'s title…');
       }
       if (!queries.length) { setStatus('I could not tell the book from this link. Type the book name.', 'warn'); return; }
       const found = await finder.searchFirst(queries);
@@ -306,9 +330,20 @@ export function setupAdding(opts) {
     search(els.findInput.value);
   });
 
-  function showResults(books, query) {
+  function showResults(allBooks, query) {
+    // Only books that really match what was searched (no wild guesses).
+    const books = goodMatches(query, allBooks);
     find.books = books;
     find.query = query;
+    if (!books.length && find.from && find.from.kind === 'youtube') {
+      showSeveral(`${find.geminiError ? `${find.geminiError} ` : ''}I could not find a book that matches the video's title.`);
+      return;
+    }
+    if (!books.length && allBooks.length) {
+      setStatus(`No book matches "${esc(query.replace(/^isbn:/, ''))}" well. Try other words, for example the title and the author's last name.`, 'warn');
+      els.findResults.innerHTML = '';
+      return;
+    }
     if (!books.length) {
       setStatus(`No book found for "${esc(query.replace(/^isbn:/, ''))}". Try other words, for example the title and the author's last name.`, 'warn');
       els.findResults.innerHTML = '';
@@ -499,8 +534,291 @@ export function setupAdding(opts) {
     }
     if (act === 'lookanyway' && find.pending) { find.skipHave = true; confirmBook(find.pending); return; }
     if (act === 'retry' && find.pending) { confirmBook(find.pending); return; }
-    if (act === 'wishit' && find.pending) { addToWish(find.pending, null); }
+    if (act === 'wishit' && find.pending) { addToWish(find.pending, null); return; }
+    if (act === 'setupgemini') { nav('#/gemini'); return; }
+    if (act === 'retrygemini' && find.share) { const run = ++find.run; find.geminiError = ''; askGemini(find.share.url, run).then((ok) => { if (!ok && run === find.run) showSeveral(find.geminiError); }); return; }
+    if (act === 'askclaude') { askClaude(); return; }
+    if (act === 'typedlist') { lookUpTyped(); return; }
+    if (act === 'addticked') { addTicked(); }
   }
+
+  // ---------- videos about several books (version 6) ----------
+
+  // Gemini watches the video and lists its books. Returns true if it answered.
+  async function askGemini(url, run) {
+    setStatus('<span class="spinner"></span> Gemini is watching the video to find the books it names. This can take up to a minute…');
+    els.findResults.innerHTML = '';
+    try {
+      const items = await gemini.booksInVideo(url);
+      if (run !== find.run) return true;
+      if (items.length >= 2) { showList(items); return true; }
+      if (items.length === 1) {
+        const it = items[0];
+        setStatus('<span class="spinner"></span> Gemini says the video is about one book. Looking it up…');
+        const found = await finder.searchFirst(searchesFor(it));
+        if (run !== find.run) return true;
+        els.findInput.value = it.title;
+        const books = goodMatches(`${it.title} ${it.author}`, found.books);
+        if (books.length) { showResults(books, `${it.title} ${it.author}`); return true; }
+        showList(items);
+        return true;
+      }
+      find.geminiError = 'Gemini found no book named in this video.';
+      return false;
+    } catch (err) {
+      if (run !== find.run) return true;
+      find.geminiError = err instanceof LookupError ? `${err.message} Check the internet and try again.` : (err && err.message) || 'Gemini did not answer.';
+      return false;
+    }
+  }
+
+  function searchesFor(it) {
+    const last = String(it.author || '').split(/[,&]| and /)[0].trim().split(/\s+/).pop() || '';
+    return [...new Set([last ? `${it.title} ${last}` : it.title, it.title])];
+  }
+
+  // The app can't tell which books: offer Gemini, Claude, or typing the names.
+  function showSeveral(reason) {
+    const video = find.share && find.share.kind === 'youtube' ? find.share.url : '';
+    setStatus(esc(reason || ''), 'warn');
+    els.findResults.innerHTML = `
+      <div class="several">
+        ${video && !gemini.hasKey() ? '<button class="btn wide" type="button" data-after="setupgemini">Let Gemini read the video (free, set up once)</button>' : ''}
+        ${video && gemini.hasKey() ? '<button class="btn wide" type="button" data-after="retrygemini">Ask Gemini again</button>' : ''}
+        ${video ? '<button class="btn ghost wide" type="button" data-after="askclaude">Ask Claude which books it names</button>' : ''}
+        <label class="several-label" for="several-input">${video ? 'Or type' : 'Type'} the book names, one per line</label>
+        <textarea id="several-input" class="several-input" rows="4" placeholder="Fooled by Randomness - Nassim Taleb&#10;Think Again - Adam Grant"></textarea>
+        <button class="btn ghost wide" type="button" data-after="typedlist">Look them up</button>
+      </div>`;
+  }
+
+  function claudePrompt(url) {
+    return `List the books named or recommended in this YouTube video, one per line, as "Title - Author". Write nothing else.\n${url}`;
+  }
+
+  async function askClaude() {
+    const url = find.share && find.share.url;
+    if (!url) return;
+    const p = claudePrompt(url);
+    let copied = false;
+    try { await navigator.clipboard.writeText(p); copied = true; } catch (_) { /* not allowed */ }
+    window.open(`https://claude.ai/new?q=${encodeURIComponent(p)}`, '_blank', 'noopener');
+    setStatus(`${copied ? 'I copied a question for Claude and opened Claude. If the question is not there, paste it.' : 'I opened Claude with a question about this video.'} When Claude answers, share its answer to My Books (Share › My Books), and you can tick the books you want.`);
+  }
+
+  function lookUpTyped() {
+    const box = document.getElementById('several-input');
+    const items = parseBookLines(box ? box.value : '');
+    if (!items.length) { toast('Type at least one book name.'); return; }
+    if (items.length === 1) {
+      els.findInput.value = items[0].title;
+      find.from = find.from || { kind: 'name', text: items[0].title, url: '' };
+      search(`${items[0].title} ${items[0].author}`.trim());
+      return;
+    }
+    showList(items);
+  }
+
+  // A list of books (from Gemini, Claude or typed): look each one up, then tick.
+  async function showList(items) {
+    const run = find.run;
+    find.list = items.map((src) => ({ src, book: null, state: 'looking', checked: false }));
+    setStatus(`${items.length} books named. Tick the ones you want.`);
+    renderList();
+    for (const it of find.list) {
+      try {
+        const found = await finder.searchFirst(searchesFor(it.src));
+        if (run !== find.run) return;
+        const q = `${it.src.title} ${it.src.author || ''}`;
+        const best = found.books.map((b) => [b, matchScore(q, b) + (sameBookName(b.title, it.src.title) ? 1 : 0)])
+          .filter(([b, sc]) => sc >= 0.6 && matchScore(it.src.title, b) >= 0.5)
+          .sort((a, b) => b[1] - a[1])[0];
+        it.book = best ? best[0] : null;
+        it.state = best ? 'found' : 'missing';
+      } catch (err) {
+        if (run !== find.run) return;
+        it.state = 'error';
+      }
+      renderList();
+    }
+  }
+
+  function listBook(it) {
+    return it.book || { title: it.src.title, author: it.src.author || '', olKey: null, ia: [], cover: null, year: null };
+  }
+
+  function renderList() {
+    if (!find.list) return;
+    const ticked = find.list.filter((x) => x.checked).length;
+    els.findResults.innerHTML = `
+      <p class="hint">Each ticked book is saved as a free copy if there is one, or goes on your Wish list.</p>
+      ${find.list.map((it, i) => {
+        const b = listBook(it);
+        const sub = it.state === 'looking' ? '<span class="spinner"></span> Looking it up…'
+          : it.state === 'found' ? esc([b.author, b.year].filter(Boolean).join(' · '))
+          : it.state === 'missing' ? `${esc(it.src.author || '')}${it.src.author ? ' · ' : ''}not found in the library`
+          : `${esc(it.src.author || '')}${it.src.author ? ' · ' : ''}could not look it up`;
+        return `
+        <label class="row tick-row">
+          <input type="checkbox" data-tick="${i}"${it.checked ? ' checked' : ''}>
+          ${coverHtml(b, 'S')}
+          <span class="row-main"><span class="row-title">${esc(b.title)}</span><span class="row-path">${sub}</span></span>
+        </label>`;
+      }).join('')}
+      <button class="btn wide" type="button" data-after="addticked"${ticked ? '' : ' disabled'}>${ticked ? `Add the ${ticked === 1 ? 'ticked book' : `${ticked} ticked books`}` : 'Tick the books you want'}</button>`;
+  }
+
+  els.findResults.addEventListener('change', (e) => {
+    const c = e.target.closest('[data-tick]');
+    if (!c || !find.list) return;
+    find.list[Number(c.dataset.tick)].checked = c.checked;
+    const btn = els.findResults.querySelector('[data-after="addticked"]');
+    const n = find.list.filter((x) => x.checked).length;
+    if (btn) { btn.disabled = !n; btn.textContent = n ? `Add the ${n === 1 ? 'ticked book' : `${n} ticked books`}` : 'Tick the books you want'; }
+  });
+
+  async function addTicked() {
+    if (!find.list || find.busy) return;
+    const books = find.list.filter((x) => x.checked).map(listBook);
+    if (!books.length) return;
+    if (!navigator.onLine) { toast('No internet right now. Try again when you are online.'); return; }
+    try { await ensureConnected(); } catch (err) { toast(err.message || 'Could not connect to Google Drive.'); return; }
+    addMany(books);
+  }
+
+  // Adds several books, one after the other, and says what happened to each.
+  async function addMany(books) {
+    find.busy = true;
+    const run = find.run;
+    const rows = books.map((b) => ({ b, msg: 'Waiting…', done: false }));
+    const draw = () => {
+      els.findResults.innerHTML = `
+        ${rows.map((r) => `
+          <div class="row add-row">
+            ${coverHtml(r.b, 'S')}
+            <div class="row-main"><div class="row-title">${esc(r.b.title)}</div><div class="row-path">${r.msg}</div></div>
+          </div>`).join('')}
+        ${rows.every((r) => r.done) ? `
+          <button class="btn wide" type="button" data-after="home">Back to my books</button>
+          ${progress.wishList().length ? '<button class="btn ghost wide" type="button" data-after="wish">See my Wish list</button>' : ''}` : ''}`;
+    };
+    setStatus('<span class="spinner"></span> Adding the books…');
+    draw();
+    let saved = 0;
+    let wished = 0;
+    try {
+      for (const r of rows) {
+        if (run !== find.run) return;
+        r.msg = '<span class="spinner"></span> Looking for a free, legal copy…';
+        draw();
+        const book = r.b;
+        const have = getBooks().find((x) => sameBookName(x.name, book.title));
+        if (have) {
+          if (!inList(have.id)) addToList(have.id);
+          r.msg = 'Already in your Books folder. It is on your reading list.';
+          r.done = true;
+          draw();
+          continue;
+        }
+        let copy = null;
+        try { copy = await finder.findFreeCopy(book); } catch (_) { copy = null; }
+        if (copy && copy.kind === 'pdf') {
+          try {
+            r.msg = 'Free copy found. Downloading…';
+            draw();
+            const blob = await finder.downloadPdf(copy.url);
+            r.msg = `Saving to Books › ${esc(NEW_BOOKS_FOLDER_NAME)}…`;
+            draw();
+            const sb = await source.uploadBook(blob, fileNameFor(book), null);
+            await addUploadedBook(sb, blob);
+            const w = findWish(book);
+            if (w) progress.removeWish(w.id);
+            r.msg = `Free copy saved to Books › ${esc(NEW_BOOKS_FOLDER_NAME)} and put on your reading list.`;
+            saved += 1;
+          } catch (err) {
+            if (err instanceof AuthNeeded) throw err;
+            saveWish(book, { freePdfUrl: copy.pageUrl || copy.url });
+            r.msg = 'There is a free copy, but the app could not download it. It is on your Wish list with the link.';
+            wished += 1;
+          }
+        } else {
+          saveWish(book, copy && copy.kind === 'online' ? { gutenbergUrl: copy.url } : {});
+          r.msg = copy && copy.kind === 'online' ? 'Free to read online, not as a PDF. On your Wish list with the link.'
+            : !book.olKey ? 'Not found in the library, so I could not look for a free copy. It is on your Wish list.'
+            : 'No free copy. On your Wish list, with links to borrow or buy it.';
+          wished += 1;
+        }
+        r.done = true;
+        draw();
+      }
+      setStatus(`Done. ${saved ? `${saved} saved to your reading list` : ''}${saved && wished ? ', ' : ''}${wished ? `${wished} on your Wish list` : ''}${!saved && !wished ? 'They were already in your Books folder' : ''}.`);
+    } catch (err) {
+      rows.forEach((r) => { if (!r.done) { r.done = true; r.msg = 'Not added yet.'; } });
+      draw();
+      setStatus(esc(err instanceof AuthNeeded ? 'Google Drive needs you to connect again. Tap the book list button again after connecting.' : (err.message || 'Something went wrong.')), 'warn');
+    } finally {
+      find.busy = false;
+    }
+    doneWithShare();
+  }
+
+  // ---------- the video reader setup (Gemini key) ----------
+
+  function renderGeminiLine() {
+    if (!els.geminiLine) return;
+    els.geminiLine.innerHTML = gemini.hasKey()
+      ? '<span>Video reader (Gemini) is on.</span> <button class="link-btn" type="button" data-g="setup">Change</button>'
+      : '<span>Video reader is off: Gemini can read which books a video names.</span> <button class="link-btn" type="button" data-g="setup">Set it up (free)</button>';
+  }
+  if (els.geminiLine) els.geminiLine.addEventListener('click', (e) => { if (e.target.closest('[data-g]')) nav('#/gemini'); });
+
+  function showGemini(msg = '', cls = '') {
+    const on = gemini.hasKey();
+    els.geminiBody.innerHTML = `
+      <p class="hint">Google's Gemini can watch a YouTube video and tell the app which books it names. It is free (up to 8 hours of video a day). Your key stays only on this phone.</p>
+      <div class="gemini-state ${on ? 'on' : ''}">${on ? 'The video reader is on.' : 'The video reader is off.'}</div>
+      <h2 class="section-title">Get a free key (once)</h2>
+      <ol class="steps">
+        <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio's key page</a> and sign in with your Google account.</li>
+        <li>If Google asks, accept its terms.</li>
+        <li>Tap <b>Create API key</b>. If it asks for a project, pick the one it suggests.</li>
+        <li>Tap the copy button next to the new key.</li>
+        <li>Come back here, paste the key below and tap <b>Test and save</b>.</li>
+      </ol>
+      <p class="hint small-hint">Leave billing off for that key; then it can't cost anything. On the free plan Google may look at what is sent, which here is only the video's link.</p>
+      <label class="several-label" for="gemini-key">Your Gemini key</label>
+      <input id="gemini-key" class="gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the key here">
+      <button class="btn wide" type="button" data-gk="test">Test and save</button>
+      ${on ? '<button class="btn ghost wide" type="button" data-gk="remove">Remove the key from this phone</button>' : ''}
+      <div id="gemini-status" class="find-status ${cls}" aria-live="polite">${msg}</div>`;
+  }
+
+  if (els.geminiBody) els.geminiBody.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-gk]');
+    if (!b) return;
+    const status = (html, cls = '') => { const s = document.getElementById('gemini-status'); if (s) { s.className = `find-status ${cls}`.trim(); s.innerHTML = html; } };
+    if (b.dataset.gk === 'remove') {
+      gemini.removeKey();
+      showGemini('The key was removed from this phone.');
+      return;
+    }
+    const key = (document.getElementById('gemini-key') || {}).value || '';
+    if (!key.trim()) { status('Paste your key first.', 'warn'); return; }
+    if (!navigator.onLine) { status('No internet right now. Testing the key needs internet.', 'warn'); return; }
+    b.disabled = true;
+    status('<span class="spinner"></span> Testing the key with Google…');
+    try {
+      await gemini.testKey(key);
+      gemini.setKey(key);
+      showGemini('It works. The video reader is on. Share a YouTube video to My Books to try it.');
+      renderGeminiLine();
+    } catch (err) {
+      b.disabled = false;
+      const network = err && err.kind === 'network';
+      status(esc((err && err.message) || 'The test did not work.') + (network ? '<br>If your internet works, tell Claude you saw this message.' : ''), 'warn');
+    }
+  });
+
 
   // ---------- shared PDF screen ----------
 
@@ -674,6 +992,7 @@ export function setupAdding(opts) {
     els.find.hidden = true;
     els.shared.hidden = true;
     els.wish.hidden = true;
+    if (els.geminiScreen) els.geminiScreen.hidden = true;
   }
 
   // route: 'find' (with an optional shared item id), 'shared' or 'wish'
@@ -682,6 +1001,7 @@ export function setupAdding(opts) {
     if (route === 'find') { els.find.hidden = false; showFind(arg); }
     else if (route === 'shared') { els.shared.hidden = false; showShared(); }
     else if (route === 'wish') { els.wish.hidden = false; showWish(); }
+    else if (route === 'gemini') { els.geminiScreen.hidden = false; showGemini(); }
     window.scrollTo(0, 0);
   }
 
@@ -692,6 +1012,7 @@ export function setupAdding(opts) {
   els.findBack.addEventListener('click', navBack);
   els.sharedBack.addEventListener('click', navBack);
   els.wishBack.addEventListener('click', navBack);
+  if (els.geminiBack) els.geminiBack.addEventListener('click', navBack);
 
-  return { receiveShare, renderHome, processQueue, show, hide, rerender, isOpen: () => !els.find.hidden || !els.shared.hidden || !els.wish.hidden };
+  return { receiveShare, renderHome, processQueue, show, hide, rerender, isOpen: () => !els.find.hidden || !els.shared.hidden || !els.wish.hidden || (els.geminiScreen && !els.geminiScreen.hidden) };
 }

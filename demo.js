@@ -159,6 +159,13 @@ const CATALOGUE = [
   { olKey: '/works/OL24215417W', title: 'Atomic Habits Workbook', author: 'Sample Press', year: 2021, access: 'no_ebook', ia: [], words: 'atomic habits workbook' },
   { olKey: '/works/OL2010879W', title: 'The Goal', author: 'Eliyahu M. Goldratt, Jeff Cox', year: 1984, access: 'borrowable', ia: [], words: 'goal process ongoing improvement goldratt' },
   { olKey: '/works/OL1168007W', title: 'The Art of War', author: 'Sun Tzu', year: -500, access: 'no_ebook', ia: [], gutenberg: 'https://www.gutenberg.org/ebooks/132', words: 'art war sun tzu' },
+  { olKey: '/works/OL-demo-fbr', title: 'Fooled by Randomness', author: 'Nassim Nicholas Taleb', year: 2001, access: 'no_ebook', ia: [], words: 'fooled randomness taleb' },
+  { olKey: '/works/OL-demo-tfs', title: 'Thinking, Fast and Slow', author: 'Daniel Kahneman', year: 2011, access: 'no_ebook', ia: [], words: 'thinking fast slow kahneman' },
+  { olKey: '/works/OL-demo-ta', title: 'Think Again', author: 'Adam Grant', year: 2021, access: 'no_ebook', ia: [], words: 'think again adam grant' },
+  { olKey: '/works/OL-demo-id', title: "The Innovator's Dilemma", author: 'Clayton M. Christensen', year: 1997, access: 'borrowable', ia: [], words: 'innovator innovators dilemma christensen' },
+  { olKey: '/works/OL-demo-tib', title: 'Thinking in Bets', author: 'Annie Duke', year: 2018, access: 'no_ebook', ia: [], words: 'thinking bets annie duke' },
+  { olKey: '/works/OL-demo-sf', title: 'Superforecasting', author: 'Philip E. Tetlock, Dan Gardner', year: 2015, access: 'no_ebook', ia: [], words: 'superforecasting tetlock gardner' },
+  { olKey: '/works/OL-demo-it', title: 'The Intelligence Trap', author: 'David Robson', year: 2019, access: 'no_ebook', ia: [], words: 'intelligence trap robson' },
   { olKey: '/works/OL3335296W', title: "Shigley's Mechanical Engineering Design", author: 'Richard G. Budynas', year: 1963, access: 'no_ebook', ia: [], words: 'shigley mechanical engineering design budynas' },
 ];
 
@@ -182,7 +189,11 @@ export const demoFinder = {
     return { query: queries[0] || '', books: [] };
   },
   async bookFromLink() { return null; },
-  async videoInfo() { await wait(300); return { title: 'Atomic Habits by James Clear | Animated Book Summary', channel: 'Sample channel' }; },
+  async videoInfo(url) {
+    await wait(300);
+    if (/Q0pAWZiV2GU/.test(url || '')) return { title: 'The Only 7 Books You Need to Educate Yourself Like the Top 1%', channel: 'Sample channel' };
+    return { title: 'Atomic Habits by James Clear | Animated Book Summary', channel: 'Sample channel' };
+  },
   async findFreeCopy(book) {
     await wait(700);
     const e = CATALOGUE.find((x) => x.olKey === book.olKey);
@@ -196,5 +207,35 @@ export const demoFinder = {
     const blob = await res.blob();
     for (let i = 1; i <= 5; i++) { onProgress && onProgress(i / 5); await wait(150); }
     return new Blob([blob], { type: 'application/pdf' });
+  },
+};
+
+// ---------- a pretend Gemini for the preview (no key is sent anywhere) ----------
+
+const GEMINI_KEY = 'bookreader.demo.geminiKey';
+const SEVEN = [
+  { title: 'Fooled by Randomness', author: 'Nassim Nicholas Taleb' },
+  { title: 'Thinking, Fast and Slow', author: 'Daniel Kahneman' },
+  { title: 'Think Again', author: 'Adam Grant' },
+  { title: "The Innovator's Dilemma", author: 'Clayton Christensen' },
+  { title: 'Thinking in Bets', author: 'Annie Duke' },
+  { title: 'Superforecasting', author: 'Philip Tetlock' },
+  { title: 'The Intelligence Trap', author: 'David Robson' },
+];
+
+export const demoGemini = {
+  getKey() { return localStorage.getItem(GEMINI_KEY) || ''; },
+  hasKey() { return !!localStorage.getItem(GEMINI_KEY); },
+  setKey(k) { localStorage.setItem(GEMINI_KEY, String(k || '').trim()); },
+  removeKey() { localStorage.removeItem(GEMINI_KEY); },
+  async testKey(key) {
+    await wait(800);
+    if (!String(key || '').trim()) throw Object.assign(new Error('Paste your key first.'), { kind: 'key' });
+    return 'gemini-demo-flash';
+  },
+  async booksInVideo(url) {
+    await wait(2000);
+    if (/PZ7lDrwYdZc/.test(url || '')) return [{ title: 'Atomic Habits', author: 'James Clear' }];
+    return SEVEN.map((b) => ({ ...b }));
   },
 };

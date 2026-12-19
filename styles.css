@@ -279,3 +279,22 @@ a.btn { display: block; text-decoration: none; }
 #wish-find { margin: 0 0 14px; }
 #share-banner .banner { margin-bottom: 10px; }
 .wish-row, .pick-row, .wish-mini { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; }
+
+/* Version 6: videos about several books, and the Gemini video reader */
+.several { display: grid; gap: 8px; margin-top: 4px; }
+.several-label { font-size: 14px; font-weight: 600; color: var(--text); margin: 10px 2px 0; }
+.several-input, .gemini-key { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); }
+.several-input { resize: vertical; min-height: 96px; }
+.tick-row { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; padding: 10px 12px; cursor: pointer; background: var(--card); }
+.tick-row input[type="checkbox"] { flex: none; width: 24px; height: 24px; accent-color: var(--brand); }
+.tick-row .row-main { display: flex; flex-direction: column; min-width: 0; }
+.add-row { gap: 12px; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; }
+.btn[disabled] { opacity: .5; cursor: default; }
+.gemini-line { font-size: 14px; color: var(--muted); margin: 14px 2px 4px; line-height: 1.45; }
+.gemini-line .link-btn { padding: 0; }
+.gemini-state { font-weight: 700; padding: 10px 12px; border-radius: 12px; background: #f1f1f1; color: var(--text); margin: 6px 0; }
+.gemini-state.on { background: #e5f3ea; color: #1d5b33; }
+.steps { margin: 4px 0 10px 22px; padding: 0; line-height: 1.5; }
+.steps li { margin-bottom: 6px; }
+.steps a { color: var(--brand-2); font-weight: 600; }
+#gemini-body .btn.wide { margin-top: 10px; }

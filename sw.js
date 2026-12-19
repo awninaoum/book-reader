@@ -1,6 +1,6 @@
 // Keeps the app working without internet.
 // When you change any file, raise CACHE here AND APP_VERSION in config.js (same number).
-const CACHE = 'books-v5';
+const CACHE = 'books-v6';
 // Shared PDFs wait here until the app saves them to Drive (not cleared by updates).
 const SHARES = 'book-shares';
 
@@ -18,6 +18,7 @@ const PRECACHE = [
   './notes.js',
   './finder.js',
   './adding.js',
+  './gemini.js',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',

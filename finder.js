@@ -120,13 +120,22 @@ function stripSite(title) {
 }
 
 // What was shared, worked out without the internet.
-// Returns { kind: 'youtube'|'openlibrary'|'archive'|'gutenberg'|'link'|'name'|'empty', url, id, queries, label }
+// Returns { kind: 'list'|'youtube'|'openlibrary'|'archive'|'gutenberg'|'link'|'name'|'empty', url, id, queries, label }
 export function readShare(input) {
   const title = String(input.title || '').trim();
   const text = String(input.text || '').trim();
   const url = String(input.url || '').trim() || firstUrl(text, title);
   const textWithoutUrl = text.replace(URL_RE, ' ').replace(/\s+/g, ' ').trim();
 
+  // Several lines that look like books (for example Claude's answer, shared back): a list.
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length >= 2) {
+    const items = parseBookLines(text);
+    if (items.length >= 2) {
+      const vurl = url && youtubeId(url) ? url : '';
+      return { kind: 'list', items, url: vurl, queries: [], label: vurl ? 'Books from a YouTube video' : `${items.length} books` };
+    }
+  }
   if (!url) {
     const words = [textWithoutUrl, title].filter(Boolean).join(' ').trim();
     if (!words) return { kind: 'empty', queries: [], label: '' };
@@ -384,4 +393,62 @@ export function fileNameFor(book) {
 
 export function sameBookName(a, b) {
   return sameTitle(a, b);
+}
+
+// "Title - Author", "Title by Author", "1. Title — Author", "* Title, Author" ... one per line.
+export function parseBookLines(text) {
+  const out = [];
+  for (let line of String(text || '').split(/\r?\n/)) {
+    line = line.replace(/^\s*(?:[-*•·]|\d+[.)]|#+)\s*/, '').replace(/\*\*|__/g, '').replace(/https?:\/\/\S+/g, '').trim();
+    if (!line || line.length > 160) continue;
+    if (/^(here (are|is)|the books?|books? (named|mentioned)|sure|these are)\b/i.test(line) || /:$/.test(line)) continue;
+    let title = line;
+    let author = '';
+    // "Title - Author" first, because a title can hold "by" (Fooled by Randomness);
+    // "Title by Author" only when the author has two to five words.
+    let m = line.match(/^(.+?)\s+[-–—]\s+(.+)$/) || line.match(/^(.+)\s+by\s+(\S+(?:\s+\S+){1,4})$/i);
+    if (m) { title = m[1]; author = m[2]; } else if ((m = line.match(/^(.+?),\s+([^,]+)$/)) && m[2].split(/\s+/).length <= 4) { title = m[1]; author = m[2]; }
+    title = title.replace(/^["“'‘*_]+|["”'’*_]+$/g, '').trim();
+    author = author.replace(/\(.*?\)/g, '').replace(/[.;]+$/, '').trim();
+    if (title.length < 2 || !/\p{L}/u.test(title)) continue;
+    if (!out.some((o) => o.title.toLowerCase() === title.toLowerCase())) out.push({ title, author });
+  }
+  return out.slice(0, 25);
+}
+
+
+// Does a video or page title promise several books ("7 books", "best books", "reading list")?
+export function isListTitle(title) {
+  const t = String(title || '').toLowerCase();
+  return /\b(\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\s+(\w+\s+){0,3}books\b/.test(t)
+    || /\b(best|top|favou?rite|must[-\s]read|essential|recommended)\s+(\w+\s+){0,2}books\b/.test(t)
+    || /\bbooks\s+(you|every|that|to read|i\b|for\b)/.test(t)
+    || /\breading list\b|\bbook recommendations?\b|\bbooks? that changed\b/.test(t);
+}
+
+const STOP = new Set(['the', 'and', 'for', 'you', 'your', 'with', 'how', 'why', 'what', 'this', 'that', 'from', 'into', 'are', 'was', 'not', 'all', 'can', 'will', 'its', 'his', 'her', 'our', 'out', 'who', 'like', 'only', 'need', 'one', 'book', 'books', 'top', 'best', 'summary', 'review']);
+function sigWords(s) {
+  return String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w));
+}
+
+// How well a found book matches what was searched (0 to 1). Either most of the
+// book title's main words were searched for, or most searched words are in the
+// book's title and author. Stops wild guesses like "American Film".
+export function matchScore(query, book) {
+  const q = String(query || '');
+  if (/^isbn:/i.test(q)) return 1;
+  const qw = sigWords(q);
+  const tw = sigWords(book && book.title);
+  if (!tw.length || !qw.length) return 0;
+  const same = (a, b) => a === b || (a.length > 4 && b.length > 4 && (a.startsWith(b) || b.startsWith(a)));
+  const titleShare = tw.filter((w) => qw.some((x) => same(w, x))).length / tw.length;
+  const bw = [...tw, ...sigWords(book && book.author)];
+  const queryShare = qw.filter((w) => bw.some((x) => same(w, x))).length / qw.length;
+  return Math.max(titleShare, queryShare);
+}
+
+// Books from a search that plausibly match it, best first.
+export function goodMatches(query, books, min = 0.5) {
+  return (books || []).filter((b) => matchScore(query, b) >= min);
 }

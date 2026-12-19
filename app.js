@@ -2,12 +2,13 @@
 
 import { APP_VERSION, LOOSE_GROUP_NAME, READ_FOLDER_NAME, READ_LIST_FILE_NAME, NOTES_FOLDER_NAME, isDemoMode } from './config.js';
 import { driveSource, prepare as prepareGoogle, AuthNeeded, needsNewPermission } from './drive.js';
-import { demoSource, sampleProgress, demoFinder } from './demo.js';
+import { demoSource, sampleProgress, demoFinder, demoGemini } from './demo.js';
 import { ProgressStore, finishesOf, isReadBook } from './progress.js';
 import { makeKeys, readJson, writeJson, savePdf, getPdf, deletePdf, listSavedIds, askToKeepStorage } from './storage.js';
 import { setupNotes } from './notes.js';
 import { setupAdding } from './adding.js';
 import * as realFinder from './finder.js';
+import * as realGemini from './gemini.js';
 
 const DEMO = isDemoMode();
 const source = DEMO ? demoSource : driveSource;
@@ -818,7 +819,7 @@ function routeTo(hash) {
     return;
   }
   if (readerOpen()) leaveReader();
-  const add = hash.match(/^#\/(find|shared|wish)(?:\/(.+))?$/);
+  const add = hash.match(/^#\/(find|shared|wish|gemini)(?:\/(.+))?$/);
   if (adding) adding.hide();
   if (add) {
     els.home.hidden = true;
@@ -1189,6 +1190,7 @@ adding = setupAdding({
   progress,
   source,
   finder: DEMO ? demoFinder : realFinder,
+  gemini: DEMO ? demoGemini : realGemini,
   demo: DEMO,
   toast,
   esc,

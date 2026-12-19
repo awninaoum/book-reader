@@ -18,6 +18,15 @@ put on your reading list; otherwise the book goes on the Wish list (synced like
 the rest), with links to borrow or buy it. A PDF shared from WhatsApp is saved
 to Books > "New books" too. Shares wait on the phone until there is internet.
 
+Version 6 reads videos about several books. With your own free Gemini key
+(Google AI Studio, set up under Find a book > Video reader), a shared YouTube
+video is sent to Google's Gemini, which lists the books the video names; you
+tick the ones you want and the app adds them all. The key is kept only on that
+phone (never in this repository and never synced). Without a key, the app asks
+Claude for you or lets you type the names, one per line, or share a list of
+books as text. The app no longer shows a guess that does not match what was
+searched.
+
 ## Files
 - index.html, styles.css: the screens
 - app.js: what the screens do
@@ -26,7 +35,8 @@ to Books > "New books" too. Shares wait on the phone until there is internet.
 - storage.js: books saved on the device for offline reading
 - reader.js: shows PDF pages (PDF.js is inside vendor/pdfjs)
 - finder.js: works out the book from a link, video title or name, and looks for a free legal copy
-- adding.js: Find a book, shared PDFs, and the Wish list
+- adding.js: Find a book, shared PDFs, the Wish list, and lists of books
+- gemini.js: asks Google's Gemini which books a YouTube video names (your own key, kept on the phone)
 - notes.js: notes for each book, the Takeaways page, and copying notes to the Book notes folder
 - demo.js + demo/: sample books for the preview
 - config.js: Client ID, Books folder id, version number
