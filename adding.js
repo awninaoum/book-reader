@@ -10,7 +10,7 @@
 // this phone) lists the books the video names, and you tick the ones you want.
 // Without a key, or if Gemini fails, you can ask Claude or type the names.
 
-import { readShare, queriesFromTitle, coverUrl, libraryUrl, buyUrl, fileNameFor, sameBookName, LookupError, matchScore, goodMatches, isListTitle, parseBookLines } from './finder.js';
+import { readShare, queriesFromTitle, coverUrl, libraryUrl, buyUrl, fileNameFor, sameBookName, LookupError, matchScore, goodMatches, isListTitle, parseBookLines, isSummaryTitle } from './finder.js';
 import { NEW_BOOKS_FOLDER_NAME } from './config.js';
 import { AuthNeeded } from './drive.js';
 
@@ -110,6 +110,7 @@ export function setupAdding(opts) {
       lines.push(`<div class="banner action"><span>${waitingText.length === 1 ? 'You shared a book to look up' : `You shared ${waitingText.length} books to look up`}${navigator.onLine ? '.' : '. They wait until you are online.'}</span><button class="btn" type="button" data-goshare="${esc(first.id)}">Look up</button></div>`);
     }
     els.shareBanner.innerHTML = lines.join('');
+    renderJobBanner();
 
     const wl = progress.wishList();
     if (!wl.length) { els.wishHome.innerHTML = ''; return; }
@@ -174,12 +175,21 @@ export function setupAdding(opts) {
     find.share = null;
     find.from = null;
     find.list = null;
+    find.showingJob = false;
     find.videoTitle = '';
     find.geminiError = '';
     els.findResults.innerHTML = '';
     setStatus('');
     els.findInput.value = '';
     renderGeminiLine();
+    updateClear();
+    if (arg === 'job') {
+      els.findFrom.innerHTML = '';
+      find.showingJob = true;
+      drawJob();
+      renderSamples();
+      return;
+    }
     const item = arg ? queue().find((x) => x.id === arg && x.kind === 'text') : null;
     if (item) {
       find.shareId = item.id;
@@ -230,6 +240,7 @@ export function setupAdding(opts) {
   async function startFromShare(item) {
     const share = readShare(item);
     find.share = share;
+    find.showingJob = false;
     const run = find.run;
     find.from = { kind: share.kind === 'youtube' ? 'youtube' : share.kind === 'name' ? 'name' : 'link', text: share.label, url: share.url || '' };
     els.findFrom.innerHTML = fromHtml();
@@ -300,6 +311,7 @@ export function setupAdding(opts) {
   async function search(q) {
     const query = q.trim();
     if (!query) return;
+    find.showingJob = false;
     find.run += 1;
     const run = find.run;
     if (!find.from || find.from.kind === 'name') find.from = { kind: 'name', text: query, url: '' };
@@ -323,6 +335,11 @@ export function setupAdding(opts) {
       lookupFailed(err);
     }
   }
+
+  // The small ✕ in the search box clears it.
+  const clearBtn = document.getElementById('find-clear');
+  function updateClear() { /* the ✕ shows by itself when there is text (see styles.css) */ }
+  if (clearBtn) clearBtn.addEventListener('click', () => { els.findInput.value = ''; els.findInput.focus(); });
 
   els.findForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -363,6 +380,7 @@ export function setupAdding(opts) {
           </div>
         </div>
         <button class="btn wide" type="button" data-pick="0">Yes, this book</button>
+        <button class="btn ghost wide" type="button" data-after="notthis">Not this book</button>
       </div>
       ${others.length ? `<h2 class="section-title other-title">Or one of these</h2>
         ${others.map((b, i) => `
@@ -379,7 +397,7 @@ export function setupAdding(opts) {
 
   els.findResults.addEventListener('click', (e) => {
     const act = e.target.closest('[data-after]');
-    if (act) { afterAction(act.dataset.after, act.dataset.id); return; }
+    if (act) { afterAction(act.dataset.after, act.dataset.id, act); return; }
     const p = e.target.closest('[data-pick]');
     if (!p || find.busy) return;
     const book = find.books[Number(p.dataset.pick)];
@@ -395,34 +413,147 @@ export function setupAdding(opts) {
 
   async function confirmBook(book) {
     if (!navigator.onLine) { toast('No internet right now. Try again when you are online.'); return; }
-    // Already in your Books folder?
-    const have = getBooks().find((b) => sameBookName(b.name, book.title));
-    if (have && !find.skipHave) {
-      els.findResults.innerHTML = `
-        ${resultCard(book, `You already have <b>${esc(have.name)}</b> in your Books folder${have.subpath || have.group ? ` (${esc([have.group, have.subpath].filter(Boolean).join(' › '))})` : ''}.`)}
-        <button class="btn wide" type="button" data-after="usehave" data-id="${esc(have.id)}">${inList(have.id) ? 'Open it' : 'Add it to my reading list'}</button>
-        <button class="btn ghost wide" type="button" data-after="lookanyway">It is a different book, look for a free copy</button>`;
-      find.pending = book;
-      return;
-    }
-    find.skipHave = false;
     try { await ensureConnected(); } catch (err) { toast(err.message || 'Could not connect to Google Drive.'); return; }
     find.busy = true;
     const run = find.run;
-    els.findResults.innerHTML = resultCard(book, '<span class="spinner"></span> Looking for a free, legal copy…');
+    find.maybe = [];
+    find.pending = book;
     try {
+      // Your own Drive first: maybe you have the book already.
+      if (!find.skipHave) {
+        els.findResults.innerHTML = resultCard(book, '<span class="spinner"></span> Checking your Google Drive for this book…');
+        const mine = await checkMyDrive(book);
+        if (run !== find.run) return;
+        if (mine.sure) { showHave(book, mine.sure); return; }
+        find.maybe = mine.maybe;
+      }
+      find.skipHave = false;
+      els.findResults.innerHTML = resultCard(book, '<span class="spinner"></span> Looking for a free, legal copy…');
       const copy = await finder.findFreeCopy(book);
       if (run !== find.run) return;
       if (copy && copy.kind === 'pdf') await saveFreeCopy(book, copy, run);
-      else addToWish(book, copy);
+      else { addToWish(book, copy); showMaybe(book); }
     } catch (err) {
       if (run !== find.run) return;
       els.findResults.innerHTML = `${resultCard(book, esc(err instanceof LookupError ? `${err.message} Check the internet and try again.` : (err.message || 'Something went wrong.')))}
         <button class="btn wide" type="button" data-after="retry">Try again</button>
         <button class="btn ghost wide" type="button" data-after="wishit">Put it on my Wish list</button>`;
-      find.pending = book;
     } finally {
       find.busy = false;
+    }
+  }
+
+  // ---------- your own Drive first (version 7) ----------
+
+  const NOT_WORDS = new Set(['the', 'and', 'for', 'with', 'from', 'book', 'books', 'pdf', 'edition', 'ebook']);
+  function words(text) {
+    return String(text || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/['’]s\b/g, '').split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !NOT_WORDS.has(w));
+  }
+
+  // Is this file name the book itself (not a summary of it)?
+  function fileIsBook(fileName, book) {
+    if (isSummaryTitle(fileName) && !isSummaryTitle(book.title)) return false;
+    if (sameBookName(fileName, book.title)) return true;
+    const tw = words(String(book.title).split(/[:(]/)[0]);
+    const fw = new Set(words(fileName));
+    if (!tw.length || !tw.every((w) => fw.has(w))) return false;
+    return tw.length >= 2 || fw.size <= tw.length + 4;
+  }
+
+  // sure: a file whose name is the book. maybe: files that only mention the
+  // book's title and author in their text (up to two).
+  async function checkMyDrive(book) {
+    const res = { sure: null, maybe: [] };
+    const books = getBooks();
+    const named = books.find((b) => fileIsBook(b.name, book));
+    if (named) { res.sure = { inBooks: true, book: named, name: named.name }; return res; }
+    if (!source.searchMine || !navigator.onLine) return res;
+    let found = [];
+    try { found = await source.searchMine(book.title, book.author); } catch (err) { if (err instanceof AuthNeeded) throw err; return res; }
+    for (const f of found) {
+      const name = String(f.name || '').replace(/\.pdf$/i, '');
+      const inBooks = books.find((b) => b.id === f.id) || null;
+      const hit = { inBooks: !!inBooks, book: inBooks, file: f, name };
+      if (!res.sure && fileIsBook(name, book)) res.sure = hit;
+      else if (res.maybe.length < 2 && !(isSummaryTitle(name) && !isSummaryTitle(book.title))) res.maybe.push(hit);
+    }
+    return res;
+  }
+
+  function hitKey(hit) { return hit.inBooks ? hit.book.id : hit.file.id; }
+  function rememberHit(hit, book) {
+    find.hits = find.hits || {};
+    find.hits[hitKey(hit)] = { hit, book };
+    return hitKey(hit);
+  }
+  function placeOf(b) { return [b.group, b.subpath].filter(Boolean).join(' › '); }
+
+  function showHave(book, hit) {
+    const key = rememberHit(hit, book);
+    if (hit.inBooks) {
+      els.findResults.innerHTML = `
+        ${resultCard(book, `You already have <b>${esc(hit.name)}</b> in your Books folder${placeOf(hit.book) ? ` (${esc(placeOf(hit.book))})` : ''}.`)}
+        <button class="btn wide" type="button" data-after="usehave" data-id="${esc(hit.book.id)}">${inList(hit.book.id) ? 'Open it' : 'Add it to my reading list'}</button>
+        <button class="btn ghost wide" type="button" data-after="lookanyway">It is a different book, look for a free copy</button>`;
+      return;
+    }
+    els.findResults.innerHTML = `
+      ${resultCard(book, `You already have <b>${esc(hit.name)}</b> in your Google Drive, outside the Books folder.`)}
+      <div class="mine-act">
+        <button class="btn wide" type="button" data-after="copymine" data-id="${esc(key)}">Copy it to Books › ${esc(NEW_BOOKS_FOLDER_NAME)} and add to my list</button>
+      </div>
+      <a class="btn ghost wide" href="${esc(hit.file.link)}" target="_blank" rel="noopener">See it in Drive</a>
+      <button class="btn ghost wide" type="button" data-after="lookanyway">It is a different book, look for a free copy</button>`;
+  }
+
+  // Under a Wish list result: files that may be this book.
+  function maybeHtml(book, maybe) {
+    if (!maybe || !maybe.length) return '';
+    return maybe.map((hit) => {
+      const key = rememberHit(hit, book);
+      return `
+        <div class="maybe mine-act">
+          <div>This may be in your Drive: <b>${esc(hit.name)}</b>${hit.inBooks ? ' (in your Books folder)' : ''}. It mentions the title and the author inside.</div>
+          <button class="btn small ghost" type="button" data-after="usemaybe" data-id="${esc(key)}">Use this file</button>
+          ${hit.inBooks ? '' : `<a class="link-btn" href="${esc(hit.file.link)}" target="_blank" rel="noopener">See it</a>`}
+        </div>`;
+    }).join('');
+  }
+  function showMaybe(book) {
+    const html = maybeHtml(book, find.maybe);
+    if (html) els.findResults.insertAdjacentHTML('beforeend', html);
+  }
+
+  // Use a file you already have: add it (or a copy of it) to the reading list.
+  // Returns what happened, as a line to show.
+  async function useHit(hit, book, fromWish) {
+    let html;
+    if (hit.inBooks) {
+      if (!inList(hit.book.id)) addToList(hit.book.id);
+      html = `<b>${esc(hit.name)}</b> is on your reading list.`;
+    } else {
+      await ensureConnected();
+      const b = await source.copyToNewBooks(hit.file.id, `${hit.name}.pdf`);
+      await addUploadedBook(b, null);
+      html = `A copy of <b>${esc(hit.name)}</b> is now in Books › ${esc(NEW_BOOKS_FOLDER_NAME)} and on your reading list. Your original file stays where it was.`;
+    }
+    if (fromWish) { const w = findWish(book); if (w) progress.removeWish(w.id); }
+    return html;
+  }
+
+  async function useMine(key, el, fromWish) {
+    const rec = find.hits && find.hits[key];
+    if (!rec) return;
+    const box = el && el.closest('.mine-act');
+    const say = (html) => { if (box) box.innerHTML = `<div class="mine-done">${html}</div>`; };
+    if (el) el.disabled = true;
+    if (!rec.hit.inBooks) say(`<span class="spinner"></span> Copying it to Books › ${esc(NEW_BOOKS_FOLDER_NAME)}…`);
+    try {
+      say(await useHit(rec.hit, rec.book, fromWish));
+      toast('Added to your reading list.');
+    } catch (err) {
+      say(esc(err instanceof AuthNeeded ? 'Google Drive needs you to connect again. Then tap the button again.' : (err.message || 'Could not do that.')));
     }
   }
 
@@ -522,7 +653,7 @@ export function setupAdding(opts) {
     find.shareId = null;
   }
 
-  function afterAction(act, id) {
+  function afterAction(act, id, el) {
     if (act === 'home') { navBack(); return; }
     if (act === 'wish') { nav('#/wish'); return; }
     if (act === 'open') { openBook(id); return; }
@@ -539,7 +670,31 @@ export function setupAdding(opts) {
     if (act === 'retrygemini' && find.share) { const run = ++find.run; find.geminiError = ''; askGemini(find.share.url, run).then((ok) => { if (!ok && run === find.run) showSeveral(find.geminiError); }); return; }
     if (act === 'askclaude') { askClaude(); return; }
     if (act === 'typedlist') { lookUpTyped(); return; }
-    if (act === 'addticked') { addTicked(); }
+    if (act === 'addticked') { addTicked(); return; }
+    if (act === 'tickall' && find.list) { const all = find.list.every((x) => x.checked); find.list.forEach((x) => { x.checked = !all; }); renderList(); return; }
+    if (act === 'copymine') { useMine(id, el, false).then(() => doneWithShare()); return; }
+    if (act === 'usemaybe') { useMine(id, el, true); return; }
+    if (act === 'jobact') { doJobAct(id, el); return; }
+    if (act === 'jobgo') { carryOn(); return; }
+    if (act === 'jobclear') { job = null; saveJob(); navBack(); return; }
+    if (act === 'notthis') { notThisBook(); }
+  }
+
+  // "Not this book": clears the search and the guesses, and forgets the share.
+  function notThisBook() {
+    find.run += 1;
+    find.books = [];
+    find.pending = null;
+    find.from = null;
+    find.share = null;
+    find.showingJob = false;
+    doneWithShare();
+    els.findFrom.innerHTML = '';
+    els.findResults.innerHTML = '';
+    els.findInput.value = '';
+    setStatus('Cleared. Type the book name, author or a link, then tap Search.');
+    updateClear();
+    setTimeout(() => els.findInput.focus(), 50);
   }
 
   // ---------- videos about several books (version 6) ----------
@@ -622,6 +777,7 @@ export function setupAdding(opts) {
   // A list of books (from Gemini, Claude or typed): look each one up, then tick.
   async function showList(items) {
     const run = find.run;
+    find.showingJob = false;
     find.list = items.map((src) => ({ src, book: null, state: 'looking', checked: false }));
     setStatus(`${items.length} books named. Tick the ones you want.`);
     renderList();
@@ -631,7 +787,7 @@ export function setupAdding(opts) {
         if (run !== find.run) return;
         const q = `${it.src.title} ${it.src.author || ''}`;
         const best = found.books.map((b) => [b, matchScore(q, b) + (sameBookName(b.title, it.src.title) ? 1 : 0)])
-          .filter(([b, sc]) => sc >= 0.6 && matchScore(it.src.title, b) >= 0.5)
+          .filter(([b, sc]) => sc >= 0.6 && matchScore(it.src.title, b) >= 0.5 && (!isSummaryTitle(b.title) || isSummaryTitle(it.src.title)))
           .sort((a, b) => b[1] - a[1])[0];
         it.book = best ? best[0] : null;
         it.state = best ? 'found' : 'missing';
@@ -651,7 +807,8 @@ export function setupAdding(opts) {
     if (!find.list) return;
     const ticked = find.list.filter((x) => x.checked).length;
     els.findResults.innerHTML = `
-      <p class="hint">Each ticked book is saved as a free copy if there is one, or goes on your Wish list.</p>
+      <p class="hint">For each ticked book I check your Google Drive first. Then a free copy is saved if there is one, or the book goes on your Wish list.</p>
+      <div class="tick-tools"><button class="link-btn" type="button" data-after="tickall">${find.list.every((x) => x.checked) ? 'Clear all' : 'Select all'}</button></div>
       ${find.list.map((it, i) => {
         const b = listBook(it);
         const sub = it.state === 'looking' ? '<span class="spinner"></span> Looking it up…'
@@ -672,94 +829,240 @@ export function setupAdding(opts) {
     const c = e.target.closest('[data-tick]');
     if (!c || !find.list) return;
     find.list[Number(c.dataset.tick)].checked = c.checked;
+    const all = els.findResults.querySelector('[data-after="tickall"]');
+    if (all) all.textContent = find.list.every((x) => x.checked) ? 'Clear all' : 'Select all';
     const btn = els.findResults.querySelector('[data-after="addticked"]');
     const n = find.list.filter((x) => x.checked).length;
     if (btn) { btn.disabled = !n; btn.textContent = n ? `Add the ${n === 1 ? 'ticked book' : `${n} ticked books`}` : 'Tick the books you want'; }
   });
 
   async function addTicked() {
-    if (!find.list || find.busy) return;
+    if (!find.list) return;
     const books = find.list.filter((x) => x.checked).map(listBook);
     if (!books.length) return;
     if (!navigator.onLine) { toast('No internet right now. Try again when you are online.'); return; }
     try { await ensureConnected(); } catch (err) { toast(err.message || 'Could not connect to Google Drive.'); return; }
-    addMany(books);
+    startJob(books);
   }
 
-  // Adds several books, one after the other, and says what happened to each.
-  async function addMany(books) {
-    find.busy = true;
-    const run = find.run;
-    const rows = books.map((b) => ({ b, msg: 'Waiting…', done: false }));
-    const draw = () => {
-      els.findResults.innerHTML = `
-        ${rows.map((r) => `
-          <div class="row add-row">
-            ${coverHtml(r.b, 'S')}
-            <div class="row-main"><div class="row-title">${esc(r.b.title)}</div><div class="row-path">${r.msg}</div></div>
-          </div>`).join('')}
-        ${rows.every((r) => r.done) ? `
-          <button class="btn wide" type="button" data-after="home">Back to my books</button>
-          ${progress.wishList().length ? '<button class="btn ghost wide" type="button" data-after="wish">See my Wish list</button>' : ''}` : ''}`;
+  // ---------- adding ticked books, also in the background (version 7) ----------
+  // The list of books being added is kept on this phone, book by book. It goes
+  // on while you use other screens of the app, and carries on by itself when
+  // you open the app again (phones pause web apps in the background).
+
+  const JOB_KEY = `${keyPrefix}.addJob`;
+  let job = readJob();
+  let jobRunning = false;
+
+  function readJob() {
+    try { return JSON.parse(localStorage.getItem(JOB_KEY) || 'null'); } catch (_) { return null; }
+  }
+  function saveJob() {
+    if (job) localStorage.setItem(JOB_KEY, JSON.stringify(job)); else localStorage.removeItem(JOB_KEY);
+    renderJobBanner();
+    if (find.showingJob && !els.find.hidden) drawJob();
+  }
+  function jobCounts() {
+    const rows = (job && job.rows) || [];
+    const done = rows.filter((r) => r.done);
+    return {
+      total: rows.length,
+      done: done.length,
+      saved: done.filter((r) => r.kind === 'saved').length,
+      wished: done.filter((r) => r.kind === 'wished').length,
+      have: done.filter((r) => r.kind === 'have').length,
+      finished: rows.length > 0 && done.length === rows.length,
     };
-    setStatus('<span class="spinner"></span> Adding the books…');
-    draw();
-    let saved = 0;
-    let wished = 0;
-    try {
-      for (const r of rows) {
-        if (run !== find.run) return;
-        r.msg = '<span class="spinner"></span> Looking for a free, legal copy…';
-        draw();
-        const book = r.b;
-        const have = getBooks().find((x) => sameBookName(x.name, book.title));
-        if (have) {
-          if (!inList(have.id)) addToList(have.id);
-          r.msg = 'Already in your Books folder. It is on your reading list.';
-          r.done = true;
-          draw();
-          continue;
-        }
-        let copy = null;
-        try { copy = await finder.findFreeCopy(book); } catch (_) { copy = null; }
-        if (copy && copy.kind === 'pdf') {
-          try {
-            r.msg = 'Free copy found. Downloading…';
-            draw();
-            const blob = await finder.downloadPdf(copy.url);
-            r.msg = `Saving to Books › ${esc(NEW_BOOKS_FOLDER_NAME)}…`;
-            draw();
-            const sb = await source.uploadBook(blob, fileNameFor(book), null);
-            await addUploadedBook(sb, blob);
-            const w = findWish(book);
-            if (w) progress.removeWish(w.id);
-            r.msg = `Free copy saved to Books › ${esc(NEW_BOOKS_FOLDER_NAME)} and put on your reading list.`;
-            saved += 1;
-          } catch (err) {
-            if (err instanceof AuthNeeded) throw err;
-            saveWish(book, { freePdfUrl: copy.pageUrl || copy.url });
-            r.msg = 'There is a free copy, but the app could not download it. It is on your Wish list with the link.';
-            wished += 1;
-          }
-        } else {
-          saveWish(book, copy && copy.kind === 'online' ? { gutenbergUrl: copy.url } : {});
-          r.msg = copy && copy.kind === 'online' ? 'Free to read online, not as a PDF. On your Wish list with the link.'
-            : !book.olKey ? 'Not found in the library, so I could not look for a free copy. It is on your Wish list.'
-            : 'No free copy. On your Wish list, with links to borrow or buy it.';
-          wished += 1;
-        }
-        r.done = true;
-        draw();
-      }
-      setStatus(`Done. ${saved ? `${saved} saved to your reading list` : ''}${saved && wished ? ', ' : ''}${wished ? `${wished} on your Wish list` : ''}${!saved && !wished ? 'They were already in your Books folder' : ''}.`);
-    } catch (err) {
-      rows.forEach((r) => { if (!r.done) { r.done = true; r.msg = 'Not added yet.'; } });
-      draw();
-      setStatus(esc(err instanceof AuthNeeded ? 'Google Drive needs you to connect again. Tap the book list button again after connecting.' : (err.message || 'Something went wrong.')), 'warn');
-    } finally {
-      find.busy = false;
-    }
+  }
+  function jobSummary(c) {
+    const parts = [];
+    if (c.saved) parts.push(`${c.saved} saved to your reading list`);
+    if (c.have) parts.push(`${c.have} already in your Drive`);
+    if (c.wished) parts.push(`${c.wished} on your Wish list`);
+    return parts.join(', ');
+  }
+
+  function startJob(books) {
+    const rows = books.map((b) => ({ b, msg: 'Waiting…', done: false, kind: '', acts: [] }));
+    const c = jobCounts();
+    if (job && !c.finished) job.rows.push(...rows); else job = { rows, startedAt: Date.now() };
+    job.paused = null;
+    saveJob();
     doneWithShare();
+    find.showingJob = true;
+    drawJob();
+    runJob();
+  }
+
+  async function runJob() {
+    if (jobRunning || !job || jobCounts().finished) return;
+    if (!navigator.onLine) { job.paused = 'offline'; saveJob(); return; }
+    if (!demo && !source.isConnected()) { job.paused = 'connect'; saveJob(); return; }
+    jobRunning = true;
+    job.paused = null;
+    saveJob();
+    try {
+      let r;
+      while (job && (r = job.rows.find((x) => !x.done))) {
+        if (!navigator.onLine) throw new LookupError('No internet right now.');
+        r.msg = '<span class="spinner"></span> Checking your Google Drive…';
+        saveJob();
+        await addOne(r);
+        r.done = true;
+        saveJob();
+      }
+    } catch (err) {
+      if (job) {
+        const r = job.rows.find((x) => !x.done);
+        if (r) r.msg = 'Waiting…';
+        job.paused = err instanceof AuthNeeded ? 'connect' : (!navigator.onLine || err instanceof LookupError) ? 'offline' : 'error';
+        job.error = err && err.message ? String(err.message).slice(0, 160) : '';
+        saveJob();
+      }
+    } finally {
+      jobRunning = false;
+    }
+  }
+
+  // One book: your Drive first, then a free legal copy, else the Wish list.
+  async function addOne(r) {
+    const book = r.b;
+    const mine = await checkMyDrive(book);
+    if (mine.sure && mine.sure.inBooks) {
+      const have = mine.sure.book;
+      if (!inList(have.id)) addToList(have.id);
+      r.kind = 'have';
+      r.msg = `You already have it in your Books folder (<b>${esc(mine.sure.name)}</b>). It is on your reading list.`;
+      return;
+    }
+    if (mine.sure) {
+      r.kind = 'have';
+      r.msg = `You already have it in your Google Drive (<b>${esc(mine.sure.name)}</b>), outside the Books folder.`;
+      r.acts = [{ key: hitKey(mine.sure), type: 'copy', hit: mine.sure, book }];
+      return;
+    }
+    r.msg = '<span class="spinner"></span> Looking for a free, legal copy…';
+    saveJob();
+    let copy = null;
+    try { copy = await finder.findFreeCopy(book); } catch (err) { if (err instanceof LookupError || !navigator.onLine) throw err; copy = null; }
+    if (copy && copy.kind === 'pdf') {
+      try {
+        r.msg = 'Free copy found. Downloading…';
+        saveJob();
+        const blob = await finder.downloadPdf(copy.url);
+        r.msg = `Saving to Books › ${esc(NEW_BOOKS_FOLDER_NAME)}…`;
+        saveJob();
+        const sb = await source.uploadBook(blob, fileNameFor(book), null);
+        await addUploadedBook(sb, blob);
+        const w = findWish(book);
+        if (w) progress.removeWish(w.id);
+        r.kind = 'saved';
+        r.msg = `Free copy saved to Books › ${esc(NEW_BOOKS_FOLDER_NAME)} and put on your reading list.`;
+        return;
+      } catch (err) {
+        if (err instanceof AuthNeeded || !navigator.onLine) throw err;
+        saveWish(book, { freePdfUrl: copy.pageUrl || copy.url });
+        r.kind = 'wished';
+        r.msg = 'There is a free copy, but the app could not download it. It is on your Wish list with the link.';
+        return;
+      }
+    }
+    saveWish(book, copy && copy.kind === 'online' ? { gutenbergUrl: copy.url } : {});
+    r.kind = 'wished';
+    r.msg = copy && copy.kind === 'online' ? 'Free to read online, not as a PDF. On your Wish list with the link.'
+      : !book.olKey ? 'Not found in the library, so I could not look for a free copy. It is on your Wish list.'
+      : 'No free copy. On your Wish list, with links to borrow or buy it.';
+    r.acts = mine.maybe.map((hit) => ({ key: hitKey(hit), type: 'maybe', hit, book }));
+  }
+
+  function actHtml(a) {
+    if (a.doneHtml) return `<div class="mine-done">${a.doneHtml}</div>`;
+    if (a.type === 'copy') {
+      return `<div class="mine-act">
+        <button class="btn small" type="button" data-after="jobact" data-id="${esc(a.key)}">Copy it to Books › ${esc(NEW_BOOKS_FOLDER_NAME)}</button>
+        <a class="link-btn" href="${esc(a.hit.file.link)}" target="_blank" rel="noopener">See it in Drive</a></div>`;
+    }
+    return `<div class="maybe mine-act">
+      <div>This may be in your Drive: <b>${esc(a.hit.name)}</b>${a.hit.inBooks ? ' (in your Books folder)' : ''}. It mentions the title and the author inside.</div>
+      <button class="btn small ghost" type="button" data-after="jobact" data-id="${esc(a.key)}">Use this file</button>
+      ${a.hit.inBooks ? '' : `<a class="link-btn" href="${esc(a.hit.file.link)}" target="_blank" rel="noopener">See it</a>`}</div>`;
+  }
+
+  function drawJob() {
+    if (!job) { els.findResults.innerHTML = ''; return; }
+    const c = jobCounts();
+    const pausedMsg = {
+      offline: 'Paused: no internet. It carries on when you are online.',
+      connect: 'Paused: Google Drive needs you to connect again.',
+      error: `Paused because something went wrong${job.error ? `: ${esc(job.error)}` : ''}.`,
+    }[job.paused];
+    if (c.finished) setStatus(`Done. ${esc(jobSummary(c))}.`);
+    else if (pausedMsg) setStatus(`${pausedMsg} ${c.done} of ${c.total} done.`, 'warn');
+    else setStatus(`<span class="spinner"></span> Adding ${Math.min(c.done + 1, c.total)} of ${c.total}. You can use other screens of the app meanwhile.`);
+    els.findResults.innerHTML = `
+      ${job.paused && !c.finished ? '<button class="btn wide" type="button" data-after="jobgo">Carry on</button>' : ''}
+      ${job.rows.map((r) => `
+        <div class="row add-row">
+          ${coverHtml(r.b, 'S')}
+          <div class="row-main"><div class="row-title">${esc(r.b.title)}</div><div class="row-path">${r.msg}</div>
+          ${(r.acts || []).map(actHtml).join('')}</div>
+        </div>`).join('')}
+      ${c.finished ? `
+        <button class="btn wide" type="button" data-after="home">Back to my books</button>
+        ${progress.wishList().length ? '<button class="btn ghost wide" type="button" data-after="wish">See my Wish list</button>' : ''}
+        <button class="btn ghost wide" type="button" data-after="jobclear">Clear this list</button>` : ''}`;
+  }
+
+  function renderJobBanner() {
+    const box = document.getElementById('job-banner');
+    if (!box) return;
+    if (!job || !job.rows || !job.rows.length) { box.innerHTML = ''; return; }
+    const c = jobCounts();
+    let text;
+    if (c.finished) text = `Added ${c.total} ${c.total === 1 ? 'book' : 'books'}: ${esc(jobSummary(c))}.`;
+    else if (job.paused === 'connect') text = `Adding books is paused at ${c.done} of ${c.total}: connect to Google Drive to carry on.`;
+    else if (job.paused) text = `Adding books is paused at ${c.done} of ${c.total}${job.paused === 'offline' ? ' until you are online' : ''}.`;
+    else text = `<span class="spinner"></span> Adding ${Math.min(c.done + 1, c.total)} of ${c.total} books…`;
+    box.innerHTML = `<div class="banner action job-line"><span>${text}</span>
+      ${job.paused && !c.finished ? '<button class="btn small" type="button" data-job="go">Carry on</button>' : ''}
+      <button class="btn small ghost" type="button" data-job="see">See</button>
+      ${c.finished ? '<button class="btn small ghost" type="button" data-job="clear" aria-label="Hide this line">✕</button>' : ''}</div>`;
+  }
+
+  function carryOn() {
+    if (!job) return;
+    ensureConnected().then(() => { job.paused = null; saveJob(); runJob(); })
+      .catch((err) => toast(err.message || 'Could not connect to Google Drive.'));
+  }
+
+  const jobBox = document.getElementById('job-banner');
+  if (jobBox) {
+    jobBox.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-job]');
+      if (!b) return;
+      if (b.dataset.job === 'go') carryOn();
+      else if (b.dataset.job === 'see') nav('#/find/job');
+      else if (b.dataset.job === 'clear') { job = null; saveJob(); }
+    });
+  }
+  window.addEventListener('online', () => { if (job && job.paused === 'offline') runJob(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && job && !jobRunning) runJob(); });
+
+  async function doJobAct(key, el) {
+    if (!job) return;
+    let a = null;
+    for (const r of job.rows) { a = (r.acts || []).find((x) => x.key === key); if (a) break; }
+    if (!a || a.doneHtml) return;
+    if (el) el.disabled = true;
+    try {
+      a.doneHtml = await useHit(a.hit, a.book, a.type === 'maybe');
+    } catch (err) {
+      if (el) el.disabled = false;
+      toast(err instanceof AuthNeeded ? 'Google Drive needs you to connect again. Then tap the button again.' : (err.message || 'Could not do that.'));
+      return;
+    }
+    saveJob();
+    toast('Added to your reading list.');
   }
 
   // ---------- the video reader setup (Gemini key) ----------
@@ -873,6 +1176,7 @@ export function setupAdding(opts) {
   // Saves confirmed shared PDFs to Drive (when online and connected).
   let busy = false;
   async function processQueue() {
+    if (job && !jobRunning) runJob();
     if (busy || !navigator.onLine || !(demo || source.isConnected())) return;
     const todo = queue().filter((x) => x.kind === 'pdf' && x.state === 'confirmed');
     if (!todo.length) return;

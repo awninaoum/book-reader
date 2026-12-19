@@ -343,6 +343,33 @@ export const driveSource = {
     const f = await uploadLarge(meta, blob, PDF, onProgress);
     return makeBook(f.id, { name: f.name || name, size: f.size || blob.size, modifiedTime: f.modifiedTime || null }, [NEW_BOOKS_FOLDER_NAME], folderId, f.id);
   },
+
+  // Looks through your whole Drive for PDFs of a book: Google reads the text
+  // inside PDFs, so this finds the title and the author's name in the files
+  // themselves, not only in file names. Scanned PDFs match by file name only.
+  async searchMine(title, author) {
+    const t = String(title || '').split(/[:(]/)[0].replace(/[,;!?"“”]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!t) return [];
+    const last = String(author || '').split(/[,&]| and /)[0].trim().split(/\s+/).pop() || '';
+    let query = `mimeType = '${PDF}' and trashed = false and fullText contains '"${q(t)}"'`;
+    if (last && last.length > 1) query += ` and fullText contains '${q(last)}'`;
+    const fields = encodeURIComponent('files(id, name, size, modifiedTime, parents, webViewLink)');
+    const j = await api(`${API}/files?q=${encodeURIComponent(query)}&fields=${fields}&pageSize=20&supportsAllDrives=true&includeItemsFromAllDrives=true`);
+    return (j.files || []).map((f) => ({ id: f.id, name: f.name, size: f.size ? Number(f.size) : null, modifiedTime: f.modifiedTime || null, link: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view` }));
+  },
+
+  // Puts a copy of a PDF from elsewhere in your Drive into Books > New books.
+  // Your original file stays where it is.
+  async copyToNewBooks(fileId, fileName) {
+    const folderId = await ensureNewBooksFolder();
+    const name = /\.pdf$/i.test(fileName) ? fileName : `${fileName}.pdf`;
+    const f = await api(`${API}/files/${encodeURIComponent(fileId)}/copy?fields=id,name,size,modifiedTime&supportsAllDrives=true`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, parents: [folderId] }),
+    });
+    return makeBook(f.id, { name: f.name || name, size: f.size, modifiedTime: f.modifiedTime || null }, [NEW_BOOKS_FOLDER_NAME], folderId, f.id);
+  },
 };
 
 async function ensureNewBooksFolder() {

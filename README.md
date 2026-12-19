@@ -27,6 +27,16 @@ Claude for you or lets you type the names, one per line, or share a list of
 books as text. The app no longer shows a guess that does not match what was
 searched.
 
+Version 7: before looking for a free copy, the app checks your own Google Drive
+for the book (Google reads the text inside PDFs, so it finds the title and the
+author inside the files; scanned PDFs match by file name only). A file in Books
+goes straight on your reading list; a file elsewhere in Drive can be copied to
+Books > "New books" with one tap (the original stays where it is). Ticked books
+are added in the background: you can use other screens, a line on My books
+shows "Adding 4 of 10", and after the phone pauses the app it carries on when
+you open it again. Also: Select all on the tick list, the original book before
+summaries and study guides, a "Not this book" button and a ✕ in the search box.
+
 ## Files
 - index.html, styles.css: the screens
 - app.js: what the screens do

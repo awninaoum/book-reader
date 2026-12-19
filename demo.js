@@ -15,6 +15,13 @@ const SAMPLE_BOOKS = [
 
 const files = Object.fromEntries(SAMPLE_BOOKS.map((b) => [b.id, b.file]));
 
+// What the pretend Drive search finds: one book saved outside the Books folder,
+// and one Books file that only mentions another book in its text.
+const DRIVE_TEXT = [
+  { id: 'demo-dl-bets', name: 'Thinking in Bets - Annie Duke.pdf', text: 'thinking in bets annie duke making smarter decisions' },
+  { id: 'demo-pm', name: 'Project Management Notes (sample).pdf', text: 'project management notes see thinking fast and slow by kahneman' },
+];
+
 // Books "saved to Drive" in the preview (Books > New books), kept on this device.
 const ADDED_KEY = 'bookreader.demo5.added';
 
@@ -82,6 +89,21 @@ export const demoSource = {
     const name = /\.pdf$/i.test(fileName) ? fileName : `${fileName}.pdf`;
     writeJson(ADDED_KEY, [...readJson(ADDED_KEY, []), { id, name, size: blob.size }]);
     return makeBook(id, { name, size: blob.size, modifiedTime: null }, [NEW_BOOKS_FOLDER_NAME], folderId([NEW_BOOKS_FOLDER_NAME]), id);
+  },
+
+  // A pretend search inside the PDFs of your Drive.
+  async searchMine(title) {
+    await new Promise((r) => setTimeout(r, 400));
+    const t = String(title || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    return DRIVE_TEXT.filter((f) => t && f.text.includes(t)).map(({ id, name }) => ({ id, name, size: null, modifiedTime: null, link: '#' }));
+  },
+  async copyToNewBooks(fileId, fileName) {
+    await new Promise((r) => setTimeout(r, 500));
+    const id = `demo-copy-${Date.now().toString(36)}`;
+    const name = /\.pdf$/i.test(fileName) ? fileName : `${fileName}.pdf`;
+    files[id] = 'demo/sample-shared.pdf';
+    writeJson(ADDED_KEY, [...readJson(ADDED_KEY, []), { id, name, size: 0 }]);
+    return makeBook(id, { name, size: 0, modifiedTime: null }, [NEW_BOOKS_FOLDER_NAME], folderId([NEW_BOOKS_FOLDER_NAME]), id);
   },
 
   async downloadBook(book, onProgress) {
@@ -166,6 +188,9 @@ const CATALOGUE = [
   { olKey: '/works/OL-demo-tib', title: 'Thinking in Bets', author: 'Annie Duke', year: 2018, access: 'no_ebook', ia: [], words: 'thinking bets annie duke' },
   { olKey: '/works/OL-demo-sf', title: 'Superforecasting', author: 'Philip E. Tetlock, Dan Gardner', year: 2015, access: 'no_ebook', ia: [], words: 'superforecasting tetlock gardner' },
   { olKey: '/works/OL-demo-it', title: 'The Intelligence Trap', author: 'David Robson', year: 2019, access: 'no_ebook', ia: [], words: 'intelligence trap robson' },
+  { olKey: '/works/OL-demo-sgsum', title: "Summary of Cal Newport's So Good They Can't Ignore You", author: 'Sample Summaries', year: 2016, access: 'no_ebook', ia: [], words: 'summary cal newport so good they cant ignore you' },
+  { olKey: '/works/OL-demo-sg', title: "So Good They Can't Ignore You", author: 'Cal Newport', year: 2012, access: 'no_ebook', ia: [], words: 'so good they cant ignore you cal newport' },
+  { olKey: '/works/OL-demo-grit', title: 'Grit', author: 'Angela Duckworth', year: 2016, access: 'no_ebook', ia: [], words: 'grit angela duckworth passion perseverance' },
   { olKey: '/works/OL3335296W', title: "Shigley's Mechanical Engineering Design", author: 'Richard G. Budynas', year: 1963, access: 'no_ebook', ia: [], words: 'shigley mechanical engineering design budynas' },
 ];
 
@@ -221,6 +246,9 @@ const SEVEN = [
   { title: 'Thinking in Bets', author: 'Annie Duke' },
   { title: 'Superforecasting', author: 'Philip Tetlock' },
   { title: 'The Intelligence Trap', author: 'David Robson' },
+  { title: 'Grit', author: 'Angela Duckworth' },
+  { title: 'Atomic Habits', author: 'James Clear' },
+  { title: "So Good They Can't Ignore You", author: 'Cal Newport' },
 ];
 
 export const demoGemini = {

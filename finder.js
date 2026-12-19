@@ -449,6 +449,16 @@ export function matchScore(query, book) {
 }
 
 // Books from a search that plausibly match it, best first.
-export function goodMatches(query, books, min = 0.5) {
-  return (books || []).filter((b) => matchScore(query, b) >= min);
+// Summaries, study guides and workbooks about a book, not the book itself.
+const SUMMARY_RE = /\b(summary|summaries|summarized|study guide|workbook|analysis of|key takeaways|takeaways from|cliffs ?notes|sparknotes|book notes|quicklet|instaread|abridged|unofficial guide|reader'?s guide|companion to|lesson plans?|discussion guide|digest)\b/i;
+export function isSummaryTitle(title) {
+  return SUMMARY_RE.test(String(title || ''));
+}
+
+// Matches that really fit what was searched, the original book before any
+// summary of it (unless a summary is what was searched for).
+export function goodMatches(query, books, min = 0.6) {
+  const ok = (books || []).filter((b) => matchScore(query, b) >= min);
+  if (isSummaryTitle(query)) return ok;
+  return [...ok.filter((b) => !isSummaryTitle(b.title)), ...ok.filter((b) => isSummaryTitle(b.title))];
 }
