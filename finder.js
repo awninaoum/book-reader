@@ -462,3 +462,64 @@ export function goodMatches(query, books, min = 0.6) {
   if (isSummaryTitle(query)) return ok;
   return [...ok.filter((b) => !isSummaryTitle(b.title)), ...ok.filter((b) => isSummaryTitle(b.title))];
 }
+
+// ---------- "Did you mean" for spelling slips (version 8) ----------
+
+function editDistance(a, b) {
+  if (a === b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+function plainWords(s) {
+  return String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’]/g, '').split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+// True when every word typed is the same as, or a small slip away from, a
+// word of the book's title or author (so "atomic habts" fits "Atomic Habits").
+export function closeEnough(query, title, author = '') {
+  const qw = plainWords(query).filter((w) => w.length > 2);
+  const bw = plainWords(`${title} ${author}`);
+  if (!qw.length || !bw.length) return false;
+  return qw.every((w) => bw.some((x) => x === w || (x.length > 2 && editDistance(w, x) <= Math.max(1, Math.floor(Math.max(w.length, x.length) / 4)))));
+}
+
+function sameText(a, b) {
+  return plainWords(a).join(' ') === plainWords(b).join(' ');
+}
+
+// Asks Google Books, which copes with typos, for a book close to what was
+// typed. Returns { search, label } or null.
+export async function suggestSpelling(query) {
+  const q = String(query || '').trim();
+  if (!q || /^isbn:/i.test(q) || URL_RE.test(q)) return null;
+  const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=8&printType=books&fields=${encodeURIComponent('items(volumeInfo(title,authors))')}`;
+  const j = await getJson(url, 'Google Books');
+  for (const it of (j && j.items) || []) {
+    const v = it.volumeInfo || {};
+    const title = String(v.title || '').trim();
+    const author = (v.authors || [])[0] || '';
+    if (!title || isSummaryTitle(title)) continue;
+    if (!closeEnough(q, title, author)) continue;
+    const titleOnly = closeEnough(q, title);
+    const search = titleOnly ? title : `${title} ${author}`.trim();
+    if (sameText(search, q)) return null;
+    return { search, label: author ? `${title} by ${author}` : title };
+  }
+  return null;
+}
+
+// Tidies an answer from Gemini into a suggestion, or null if it changes nothing.
+export function suggestionFrom(query, fixed) {
+  const s = String(fixed || '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim();
+  if (!s || s.length > 120 || sameText(s, query)) return null;
+  return { search: s, label: s };
+}

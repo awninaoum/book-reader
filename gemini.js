@@ -155,6 +155,32 @@ export async function booksInVideo(videoUrl) {
   return parseBooks(text);
 }
 
+// Spelling help for a typed search: returns the corrected words, or '' when
+// nothing needs fixing. Only the words you typed are sent.
+export async function spellFix(typed) {
+  const key = getKey();
+  if (!key) throw new GeminiError('No Gemini key yet.', 'nokey');
+  const body = {
+    contents: [{ parts: [{ text: `Someone typed this into a book search: ${JSON.stringify(String(typed || '').slice(0, 200))}
+If it is a book title or author name with spelling mistakes, give the corrected search words (the well-known title, and the author if they typed one).
+If it is already spelled right, or you are not sure which book it is, give an empty string. Never add words they did not mean.` }] }],
+    generationConfig: { responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { fixed: { type: 'STRING' } }, required: ['fixed'] }, temperature: 0 },
+  };
+  let model = await chooseModel(key);
+  let j;
+  try {
+    j = await call(`models/${encodeURIComponent(model)}:generateContent`, key, body);
+  } catch (err) {
+    if (!(err instanceof GeminiError) || err.kind !== 'model') throw err;
+    localStorage.removeItem(MODEL_KEY);
+    model = await chooseModel(key, model);
+    j = await call(`models/${encodeURIComponent(model)}:generateContent`, key, body);
+  }
+  const cand = j.candidates && j.candidates[0];
+  const text = cand ? ((cand.content && cand.content.parts) || []).map((x) => x.text || '').join('') : '';
+  try { return String(JSON.parse(text).fixed || '').trim(); } catch (_) { return ''; }
+}
+
 // The backup: a ready question for Claude, for you to paste.
 export function claudePrompt(videoUrl) {
   return `List the books named or recommended in this YouTube video, one per line, as "Title - Author". Write nothing else.\n${videoUrl}`;

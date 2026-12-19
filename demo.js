@@ -4,6 +4,7 @@
 import { makeBook } from './drive.js';
 import { readJson, writeJson, getPdf } from './storage.js';
 import { NEW_BOOKS_FOLDER_NAME } from './config.js';
+import { closeEnough } from './finder.js';
 
 const SAMPLE_BOOKS = [
   { id: 'demo-pumps', file: 'demo/sample-pumps.pdf', name: 'Centrifugal Pumps Guide (sample).pdf', path: ['01 Engineering', 'Rotating equipment'], size: 0 },
@@ -214,6 +215,12 @@ export const demoFinder = {
     return { query: queries[0] || '', books: [] };
   },
   async bookFromLink() { return null; },
+  // A pretend Google Books spelling help: a sample book close to what was typed.
+  async suggestSpelling(q) {
+    await wait(400);
+    const e = CATALOGUE.find((x) => closeEnough(q, x.title, x.author) && x.title.toLowerCase() !== String(q).trim().toLowerCase());
+    return e ? { search: e.title, label: `${e.title} by ${e.author}` } : null;
+  },
   async videoInfo(url) {
     await wait(300);
     if (/Q0pAWZiV2GU/.test(url || '')) return { title: 'The Only 7 Books You Need to Educate Yourself Like the Top 1%', channel: 'Sample channel' };
@@ -260,6 +267,11 @@ export const demoGemini = {
     await wait(800);
     if (!String(key || '').trim()) throw Object.assign(new Error('Paste your key first.'), { kind: 'key' });
     return 'gemini-demo-flash';
+  },
+  async spellFix(typed) {
+    await wait(800);
+    const e = CATALOGUE.find((x) => closeEnough(typed, x.title, x.author));
+    return e && e.title.toLowerCase() !== String(typed).trim().toLowerCase() ? e.title : '';
   },
   async booksInVideo(url) {
     await wait(2000);

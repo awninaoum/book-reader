@@ -37,6 +37,11 @@ shows "Adding 4 of 10", and after the phone pauses the app it carries on when
 you open it again. Also: Select all on the tick list, the original book before
 summaries and study guides, a "Not this book" button and a ✕ in the search box.
 
+Version 8: when a typed search finds nothing close (for example "atomic habts"),
+the app shows "Did you mean Atomic Habits?" with one tap to search that. With a
+Gemini key, Gemini fixes the spelling (only the typed words are sent); without
+one, or if Gemini fails, Google Books' search suggests a close title.
+
 ## Files
 - index.html, styles.css: the screens
 - app.js: what the screens do

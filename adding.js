@@ -10,7 +10,7 @@
 // this phone) lists the books the video names, and you tick the ones you want.
 // Without a key, or if Gemini fails, you can ask Claude or type the names.
 
-import { readShare, queriesFromTitle, coverUrl, libraryUrl, buyUrl, fileNameFor, sameBookName, LookupError, matchScore, goodMatches, isListTitle, parseBookLines, isSummaryTitle } from './finder.js';
+import { readShare, queriesFromTitle, coverUrl, libraryUrl, buyUrl, fileNameFor, sameBookName, LookupError, matchScore, goodMatches, isListTitle, parseBookLines, isSummaryTitle, suggestionFrom } from './finder.js';
 import { NEW_BOOKS_FOLDER_NAME } from './config.js';
 import { AuthNeeded } from './drive.js';
 
@@ -359,11 +359,13 @@ export function setupAdding(opts) {
     if (!books.length && allBooks.length) {
       setStatus(`No book matches "${esc(query.replace(/^isbn:/, ''))}" well. Try other words, for example the title and the author's last name.`, 'warn');
       els.findResults.innerHTML = '';
+      offerSpelling(query);
       return;
     }
     if (!books.length) {
       setStatus(`No book found for "${esc(query.replace(/^isbn:/, ''))}". Try other words, for example the title and the author's last name.`, 'warn');
       els.findResults.innerHTML = '';
+      offerSpelling(query);
       return;
     }
     setStatus('');
@@ -677,7 +679,27 @@ export function setupAdding(opts) {
     if (act === 'jobact') { doJobAct(id, el); return; }
     if (act === 'jobgo') { carryOn(); return; }
     if (act === 'jobclear') { job = null; saveJob(); navBack(); return; }
-    if (act === 'notthis') { notThisBook(); }
+    if (act === 'notthis') { notThisBook(); return; }
+    if (act === 'didyoumean' && id) { els.findInput.value = id; find.from = null; search(id); }
+  }
+
+  // "Did you mean …?" for a spelling slip in what you typed (version 8):
+  // Gemini fixes the spelling if you set up your key, else Google Books.
+  async function offerSpelling(query) {
+    if (!find.from || find.from.kind !== 'name' || /^isbn:/i.test(query) || /https?:\/\//i.test(query) || !navigator.onLine) return;
+    const run = find.run;
+    els.findResults.innerHTML = '<div class="didyoumean"><span class="spinner"></span> Checking the spelling…</div>';
+    let tip = null;
+    if (gemini.hasKey() && gemini.spellFix) {
+      try { tip = suggestionFrom(query, await gemini.spellFix(query)); } catch (_) { tip = null; }
+    }
+    if (!tip) {
+      try { tip = await finder.suggestSpelling(query); } catch (_) { tip = null; }
+    }
+    if (run !== find.run) return;
+    els.findResults.innerHTML = tip
+      ? `<div class="didyoumean">Did you mean <button class="link-btn" type="button" data-after="didyoumean" data-id="${esc(tip.search)}">${esc(tip.label)}</button>?</div>`
+      : '';
   }
 
   // "Not this book": clears the search and the guesses, and forgets the share.

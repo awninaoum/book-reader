@@ -314,3 +314,7 @@ a.btn { display: block; text-decoration: none; }
 .mine-done { margin-top: 8px; font-size: 14px; color: #1d5b33; }
 .job-line { flex-wrap: wrap; gap: 8px; }
 .job-line span { flex: 1 1 60%; }
+
+/* Version 8: Did you mean */
+.didyoumean { font-size: 16px; margin: 4px 2px 12px; color: var(--text); }
+.didyoumean .link-btn { font-size: 16px; padding: 0; }
