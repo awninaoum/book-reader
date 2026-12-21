@@ -181,6 +181,135 @@ If it is already spelled right, or you are not sure which book it is, give an em
   try { return String(JSON.parse(text).fixed || '').trim(); } catch (_) { return ''; }
 }
 
+// ---------- Make my takeaways (version 9) ----------
+//
+// Sends one book's notes to Gemini: typed notes as words, handwritten notes as
+// their pictures, and voice notes as their recordings. Gemini gives back 5 to
+// 10 short key points. Nothing is saved here; you check the points first.
+
+// Gemini takes about 20 MB in one question. Pictures and recordings get this
+// much (they grow by a third when packed into the question).
+const MEDIA_BUDGET = 13 * 1024 * 1024;
+// Sound types Gemini reads as they are. Others (Chrome records webm) are
+// turned into a small WAV file first.
+const GEMINI_AUDIO = /^audio\/(wav|x-wav|mp3|mpeg|aiff|aac|ogg|flac)$/;
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] || '');
+    r.onerror = () => reject(r.error || new Error('Could not read the file'));
+    r.readAsDataURL(blob);
+  });
+}
+
+// A voice note as plain 16 kHz mono WAV (clear enough for speech, and small).
+async function toWav(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  let audio;
+  try { audio = await ac.decodeAudioData(await blob.arrayBuffer()); } finally { try { ac.close(); } catch (_) {} }
+  const rate = 16000;
+  const len = Math.max(1, Math.ceil(audio.duration * rate));
+  const off = new OfflineAudioContext(1, len, rate);
+  const src = off.createBufferSource();
+  src.buffer = audio;
+  src.connect(off.destination);
+  src.start();
+  const out = (await off.startRendering()).getChannelData(0);
+  const buf = new ArrayBuffer(44 + out.length * 2);
+  const v = new DataView(buf);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + out.length * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, out.length * 2, true);
+  for (let i = 0; i < out.length; i++) {
+    const x = Math.max(-1, Math.min(1, out[i]));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+function pointsPrompt(bookName) {
+  return `These are a reader's own notes on the book ${JSON.stringify(String(bookName || 'this book'))}, in page order.
+Some are typed, some are pictures of handwritten notes, and some are voice recordings. Read the handwriting and listen to the recordings.
+
+Give 5 to 10 key points that sum up what this reader found most important.
+- Use only what is in the notes. Do not add facts from the book or from anywhere else.
+- Each point is one short, plain sentence (about 25 words at most).
+- Put the most important points first, and join notes that say the same thing.
+- Write in the language most of the notes are written in.
+- If the notes are too few for 5 points, give only as many as the notes really support.`;
+}
+
+// Reads Gemini's answer: { points: [...] }, a JSON list, or plain lines.
+export function parsePoints(text) {
+  const t = String(text || '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+  let list = null;
+  try { const j = JSON.parse(t); list = Array.isArray(j) ? j : (j && Array.isArray(j.points) ? j.points : null); } catch (_) { /* not JSON */ }
+  if (!list) list = t.split('\n');
+  const out = [];
+  for (const x of list) {
+    const p = String(typeof x === 'string' ? x : (x && (x.point || x.text)) || '')
+      .replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').replace(/\s+/g, ' ').trim();
+    if (p && !out.some((o) => o.toLowerCase() === p.toLowerCase())) out.push(p.slice(0, 400));
+  }
+  return out.slice(0, 10);
+}
+
+// notes: [{ page, type: 'text'|'ink'|'voice', text, blob, mime }] in page order.
+// Returns { points, sent, leftOut } where leftOut lists the notes that were too big to send.
+export async function keyPoints(bookName, notes) {
+  const key = getKey();
+  if (!key) throw new GeminiError('No Gemini key yet.', 'nokey');
+  const parts = [{ text: pointsPrompt(bookName) }];
+  const leftOut = [];
+  let used = 0;
+  let sent = 0;
+  for (const n of notes) {
+    if (n.type === 'text') {
+      parts.push({ text: `Note on page ${n.page} (typed):\n${n.text || ''}` });
+      sent++;
+      continue;
+    }
+    let blob = n.blob;
+    let mime = String(n.mime || (blob && blob.type) || '').split(';')[0];
+    if (n.type === 'voice' && !GEMINI_AUDIO.test(mime)) {
+      try { blob = await toWav(blob); mime = 'audio/wav'; } catch (_) { /* send it as it is */ }
+    }
+    if (!blob || used + blob.size > MEDIA_BUDGET) { leftOut.push(n); continue; }
+    used += blob.size;
+    parts.push({ text: `Note on page ${n.page} (${n.type === 'ink' ? 'handwritten, picture below' : 'voice recording below'}):` });
+    parts.push({ inline_data: { mime_type: mime || (n.type === 'ink' ? 'image/png' : 'audio/webm'), data: await blobToBase64(blob) } });
+    sent++;
+  }
+  if (!sent) throw new GeminiError('None of the notes could be sent.', 'empty');
+  const body = {
+    contents: [{ parts }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: { type: 'OBJECT', properties: { points: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['points'] },
+      temperature: 0.3,
+    },
+  };
+  let model = await chooseModel(key);
+  let j;
+  try {
+    j = await call(`models/${encodeURIComponent(model)}:generateContent`, key, body);
+  } catch (err) {
+    if (!(err instanceof GeminiError) || err.kind !== 'model') throw err;
+    localStorage.removeItem(MODEL_KEY);
+    model = await chooseModel(key, model);
+    j = await call(`models/${encodeURIComponent(model)}:generateContent`, key, body);
+  }
+  const cand = j.candidates && j.candidates[0];
+  const text = cand ? ((cand.content && cand.content.parts) || []).map((x) => x.text || '').join('') : '';
+  const points = parsePoints(text);
+  if (!points.length) throw new GeminiError('Gemini gave no key points this time.', 'empty');
+  return { points, sent, leftOut };
+}
+
 // The backup: a ready question for Claude, for you to paste.
 export function claudePrompt(videoUrl) {
   return `List the books named or recommended in this YouTube video, one per line, as "Title - Author". Write nothing else.\n${videoUrl}`;

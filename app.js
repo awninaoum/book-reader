@@ -2,7 +2,7 @@
 
 import { APP_VERSION, LOOSE_GROUP_NAME, READ_FOLDER_NAME, READ_LIST_FILE_NAME, NOTES_FOLDER_NAME, isDemoMode } from './config.js';
 import { driveSource, prepare as prepareGoogle, AuthNeeded, needsNewPermission } from './drive.js';
-import { demoSource, sampleProgress, demoFinder, demoGemini } from './demo.js';
+import { demoSource, sampleProgress, demoFinder, demoGemini, seedSampleMedia } from './demo.js';
 import { ProgressStore, finishesOf, isReadBook } from './progress.js';
 import { makeKeys, readJson, writeJson, savePdf, getPdf, deletePdf, listSavedIds, askToKeepStorage } from './storage.js';
 import { setupNotes } from './notes.js';
@@ -12,12 +12,13 @@ import * as realGemini from './gemini.js';
 
 const DEMO = isDemoMode();
 const source = DEMO ? demoSource : driveSource;
-const KEY_PREFIX = DEMO ? 'bookreader.demo4' : 'bookreader';
+const KEY_PREFIX = DEMO ? 'bookreader.demo9' : 'bookreader';
 const keys = makeKeys(KEY_PREFIX);
 
 if (DEMO && !localStorage.getItem(keys.progress)) writeJson(keys.progress, sampleProgress());
 
 let notesUi = null; // set up below, once the page parts are known
+let offerAfterRoute = null; // a book just marked as done: offer Make my takeaways once the screen changes
 let adding = null; // Find a book, shared PDFs and the Wish list (version 5)
 const progress = new ProgressStore(
   keys.progress,
@@ -512,6 +513,7 @@ function sheetAction(act, id) {
   } else if (act === 'done') {
     const now = finishBook(id, b.name);
     toast(now ? 'Moved to Done and added to Read books.' : 'Moved to Done. The file moves to the Read folder when you are online and connected.', 5000);
+    notesUi.offerAfterDone(id);
   } else if (act === 'undone') {
     readAgain(id, b.name); toast('Back on your reading list. It stays in Read books too.', 5000);
   } else if (act === 'restart') {
@@ -846,6 +848,11 @@ function routeTo(hash) {
     els.home.hidden = false;
     renderHome();
   }
+  if (offerAfterRoute) {
+    const id = offerAfterRoute;
+    offerAfterRoute = null;
+    notesUi.offerAfterDone(id);
+  }
 }
 
 // The top and bottom bars hide while you read. Tap the middle of the page to show or hide them.
@@ -1068,6 +1075,7 @@ els.markDone.addEventListener('click', () => {
   if (nowDone) {
     const now = finishBook(current.id, current.name);
     toast(now ? 'Well done! Moved to Done and added to Read books.' : 'Well done! Moved to Done. The file moves to the Read folder when you are online.', 5000);
+    if (progress.noteCount(current.id)) offerAfterRoute = current.id;
     els.back.click();
   } else {
     readAgain(current.id, current.name);
@@ -1170,6 +1178,8 @@ notesUi = setupNotes({
   openAtPage,
   showTakeawaysScreen: (id) => nav(`#/notes/${encodeURIComponent(id)}`),
   onScreenBack: navBack,
+  gemini: DEMO ? demoGemini : realGemini,
+  openGeminiSetup: () => nav('#/gemini'),
 });
 
 // A book saved to Books > New books (a free copy, or a PDF you shared):
@@ -1219,6 +1229,7 @@ async function start() {
     prepareGoogle();
   }
   try { state.saved = await listSavedIds(); } catch (_) { state.saved = new Set(); }
+  if (DEMO) await seedSampleMedia();
   renderHome();
   // Opened from the phone's Share menu: take what was shared, then clean the address.
   const params = new URLSearchParams(location.search);

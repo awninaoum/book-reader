@@ -17,12 +17,14 @@ import { readJson, writeJson } from './storage.js';
 //                                    mediaFileId, mediaTrashed, deleted, createdAt, updatedAt } } },
 //   wish: { [wishId]: { id, title, author, year, cover, olKey, from: { kind, text, url },
 //                       gutenbergUrl, addedAt, updatedAt, deleted } }   the Wish list (version 5)
+//   points: { [bookId]: { items: ['short key point', ...], savedAt, noteCount, updatedAt, deleted } }
+//           the key points you saved with "Make my takeaways" (version 9)
 // }
 // A handwriting picture or voice clip is kept on the device (storage.js) and
 // copied to the Book notes folder in Drive; mediaFileId is its Drive file.
 
 export function emptyProgress() {
-  return { version: 1, books: {}, notes: {}, wish: {} };
+  return { version: 1, books: {}, notes: {}, wish: {}, points: {} };
 }
 
 function normalise(data) {
@@ -39,6 +41,9 @@ function normalise(data) {
     }
     if (data.wish && typeof data.wish === 'object') {
       for (const w of Object.values(data.wish)) if (w && w.id) p.wish[w.id] = w;
+    }
+    if (data.points && typeof data.points === 'object') {
+      for (const [bookId, kp] of Object.entries(data.points)) if (kp && Array.isArray(kp.items)) p.points[bookId] = kp;
     }
   }
   return p;
@@ -108,6 +113,13 @@ export function mergeProgress(a, b) {
     const x = A.wish[id];
     const y = B.wish[id];
     out.wish[id] = !x ? y : !y ? x : ((y.updatedAt || 0) > (x.updatedAt || 0) ? y : x);
+  }
+  // Key points: for each book, the copy saved last wins. A copy that only one
+  // side has is always kept (an older app version on the other device drops them).
+  for (const id of new Set([...Object.keys(A.points), ...Object.keys(B.points)])) {
+    const x = A.points[id];
+    const y = B.points[id];
+    out.points[id] = !x ? y : !y ? x : ((y.updatedAt || 0) > (x.updatedAt || 0) ? y : x);
   }
   return out;
 }
@@ -186,6 +198,26 @@ export class ProgressStore {
     if (!old) return;
     this.data.wish[id] = { ...old, deleted: true, updatedAt: Math.max(Date.now(), (old.updatedAt || 0) + 1) };
     this._changed();
+  }
+
+  // ---- key points (Make my takeaways, version 9) ----
+
+  points(bookId) {
+    const kp = (this.data.points || {})[bookId];
+    return kp && !kp.deleted && kp.items && kp.items.length ? kp : null;
+  }
+
+  savePoints(bookId, items, noteCount) {
+    const now = Date.now();
+    if (!this.data.points) this.data.points = {};
+    const old = this.data.points[bookId] || {};
+    const clean = (items || []).map((t) => String(t || '').trim()).filter(Boolean);
+    this.data.points[bookId] = {
+      items: clean, savedAt: now, noteCount: noteCount || 0, deleted: !clean.length,
+      updatedAt: Math.max(now, (old.updatedAt || 0) + 1),
+    };
+    this._changed();
+    return this.data.points[bookId];
   }
 
   // ---- notes ----

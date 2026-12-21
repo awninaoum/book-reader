@@ -42,6 +42,16 @@ the app shows "Did you mean Atomic Habits?" with one tap to search that. With a
 Gemini key, Gemini fixes the spelling (only the typed words are sent); without
 one, or if Gemini fails, Google Books' search suggests a close title.
 
+Version 9: "Make my takeaways". On a book's Takeaways page (and when you tap
+Mark as done) the app sends that book's notes to Gemini with your own key:
+typed notes as text, handwritten notes as their pictures, and voice notes as
+their recordings (turned into small WAV files first). Gemini gives back 5 to 10
+short key points; you change, delete or add points, then save. Saved points are
+kept in the app (synced with the notes) and written at the top of
+"Takeaways - <book>.txt", with all your notes still under them. Without a key the
+app explains how to add one; if Gemini is busy or over its free limit, it says
+so and offers Retry. Nothing is saved until you tap Save points.
+
 ## Files
 - index.html, styles.css: the screens
 - app.js: what the screens do

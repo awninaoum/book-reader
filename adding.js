@@ -1110,7 +1110,7 @@ export function setupAdding(opts) {
         <li>Tap the copy button next to the new key.</li>
         <li>Come back here, paste the key below and tap <b>Test and save</b>.</li>
       </ol>
-      <p class="hint small-hint">Leave billing off for that key; then it can't cost anything. On the free plan Google may look at what is sent, which here is only the video's link.</p>
+      <p class="hint small-hint">Leave billing off for that key; then it can't cost anything. On the free plan Google may look at what is sent: a video's link, words you type in a search, and a book's notes when you tap Make my takeaways.</p>
       <label class="several-label" for="gemini-key">Your Gemini key</label>
       <input id="gemini-key" class="gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the key here">
       <button class="btn wide" type="button" data-gk="test">Test and save</button>

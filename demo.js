@@ -2,7 +2,7 @@
 // Books folder. Nothing here touches Google Drive.
 
 import { makeBook } from './drive.js';
-import { readJson, writeJson, getPdf } from './storage.js';
+import { readJson, writeJson, getPdf, getMedia, saveMedia } from './storage.js';
 import { NEW_BOOKS_FOLDER_NAME } from './config.js';
 import { closeEnough } from './finder.js';
 
@@ -58,9 +58,28 @@ export function sampleProgress() {
       'demo-pumps': {
         ndemo1: { id: 'ndemo1', page: 3, type: 'text', text: 'Check the NPSH margin before blaming the pump for cavitation.', createdAt: now - 4 * day, updatedAt: now - 4 * day },
         ndemo2: { id: 'ndemo2', page: 7, type: 'text', text: 'Good table of seal failure causes. Use it for the next RCFA.', createdAt: now - 2 * day, updatedAt: now - 2 * day },
+        ndemo3: { id: 'ndemo3', page: 8, type: 'ink', mime: 'image/png', createdAt: now - 2 * day + 3600000, updatedAt: now - 2 * day + 3600000 },
+        ndemo4: { id: 'ndemo4', page: 9, type: 'text', text: 'Running the pump far left of BEP = recirculation, heat and short bearing life. Ask operations about the real flow.', createdAt: now - 1 * day, updatedAt: now - 1 * day },
+        ndemo5: { id: 'ndemo5', page: 11, type: 'voice', mime: 'audio/webm', seconds: 8, createdAt: now - 1 * day + 3600000, updatedAt: now - 1 * day + 3600000 },
+        ndemo6: { id: 'ndemo6', page: 14, type: 'text', text: 'Trend vibration monthly, not only after a failure. A rising 1x reading usually means unbalance or misalignment.', createdAt: now - 1 * day + 7200000, updatedAt: now - 1 * day + 7200000 },
       },
     },
   };
+}
+
+// The sample handwriting picture and voice recording, kept on the device like real ones.
+const SAMPLE_MEDIA = [
+  { id: 'ndemo3', file: 'demo/sample-ink.png', mime: 'image/png' },
+  { id: 'ndemo5', file: 'demo/sample-voice.webm', mime: 'audio/webm' },
+];
+export async function seedSampleMedia() {
+  for (const m of SAMPLE_MEDIA) {
+    try {
+      if (await getMedia(m.id)) continue;
+      const res = await fetch(m.file);
+      if (res.ok) await saveMedia(m.id, new Blob([await res.blob()], { type: m.mime }), m.mime);
+    } catch (_) { /* the note then says it is on the other device */ }
+  }
 }
 
 export const demoSource = {
@@ -278,4 +297,36 @@ export const demoGemini = {
     if (/PZ7lDrwYdZc/.test(url || '')) return [{ title: 'Atomic Habits', author: 'James Clear' }];
     return SEVEN.map((b) => ({ ...b }));
   },
+
+  // Make my takeaways: a made-up answer, so nothing is sent anywhere.
+  // The preview's "next answer" buttons can make it act busy or over the limit.
+  nextAnswer() { return localStorage.getItem(NEXT_KEY) || 'normal'; },
+  setNextAnswer(kind) { localStorage.setItem(NEXT_KEY, kind); },
+  async keyPoints(bookName, notes) {
+    if (!this.hasKey()) throw Object.assign(new Error('No Gemini key yet.'), { kind: 'nokey' });
+    await wait(2500);
+    const next = this.nextAnswer();
+    if (next !== 'normal') {
+      this.setNextAnswer('normal');
+      if (next === 'busy') throw Object.assign(new Error('Gemini is busy right now.'), { kind: 'busy' });
+      throw Object.assign(new Error('Gemini\'s free limit for now is used up.'), { kind: 'limit' });
+    }
+    const pumps = notes.some((n) => /npsh|seal|bep|vibration/i.test(n.text || '')) || /pump/i.test(bookName);
+    const points = pumps ? [
+      'Before blaming the pump for cavitation, check the NPSH margin.',
+      'Running far left of the best efficiency point causes recirculation, heat and short bearing life.',
+      'For seal leaks, check the flush plan and shaft runout (under 0.05 mm) before changing the seal.',
+      'After a coupling change, check alignment before ordering new bearings.',
+      'Trend vibration every month; a rising 1x reading usually points to unbalance or misalignment.',
+      'Use the book\'s table of seal failure causes in the next root cause analysis.',
+    ] : [
+      'This is a sample key point made from your notes.',
+      'Key points are short, plain sentences.',
+      'You can change, delete or add points before saving.',
+      'The points go at the top of the Takeaways file.',
+      'Your full notes stay under the points.',
+    ];
+    return { points, sent: notes.length, leftOut: [] };
+  },
 };
+const NEXT_KEY = 'bookreader.demo.nextGemini';

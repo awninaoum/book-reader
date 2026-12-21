@@ -8,6 +8,10 @@
 //   travels with the reading progress (one small hidden Drive file), and the
 //   pictures, recordings and a readable "Takeaways - <book>.txt" file go to the
 //   visible "Book notes" folder in Google Drive, one folder per book.
+// - Version 9, "Make my takeaways": Gemini reads a book's notes (words, pictures
+//   and recordings) and gives 5 to 10 key points. You change, delete or add
+//   points, then save. Saved points are kept in the app (synced like the notes)
+//   and go at the top of the Takeaways file, with all the notes under them.
 
 import { newNoteId } from './progress.js';
 import { saveMedia, getMedia, deleteMedia, readJson, writeJson } from './storage.js';
@@ -57,15 +61,21 @@ export function mediaFileName(note, mime) {
   return `Page ${String(note.page).padStart(3, '0')} - ${kind} - ${when}.${extFor(mime || note.mime || '')}`;
 }
 
-// The readable file that goes in the book's Drive folder.
-export function takeawaysText(name, notes) {
-  const lines = [
-    `Takeaways - ${name}`,
-    '',
+// The readable file that goes in the book's Drive folder. Saved key points
+// (version 9) come first; all the notes always follow under them.
+export function takeawaysText(name, notes, points) {
+  const lines = [`Takeaways - ${name}`, ''];
+  const items = points && !points.deleted ? (points.items || []).filter(Boolean) : [];
+  if (items.length) {
+    lines.push(`KEY POINTS (made with Gemini from your notes, saved ${fmtDate(points.savedAt || Date.now())})`);
+    items.forEach((t, i) => lines.push(`${i + 1}. ${t}`));
+    lines.push('', 'YOUR NOTES');
+  }
+  lines.push(
     'These are your notes from the My Books app, in page order.',
     'The app writes this file. To add or change a note, use the app.',
     '',
-  ];
+  );
   if (!notes.length) lines.push('No notes yet.');
   for (const n of notes) {
     lines.push(`--- Page ${n.page} · ${kindLabel(n)} · ${fmtDate(n.createdAt)} ---`);
@@ -84,12 +94,12 @@ function signature(s) {
 }
 
 export function setupNotes(opts) {
-  const { progress, source, demo, toast, bookName, openAtPage, showTakeawaysScreen, onScreenBack, keyPrefix } = opts;
+  const { progress, source, demo, toast, bookName, openAtPage, showTakeawaysScreen, onScreenBack, keyPrefix, gemini, openGeminiSetup } = opts;
   const TAKE_KEY = `${keyPrefix}.takeawaysWritten`;
   const $ = (id) => document.getElementById(id);
   const els = {
     screen: $('notes-screen'), back: $('notes-back'), book: $('notes-book'), info: $('notes-info'),
-    list: $('notes-list'), openBook: $('notes-open-book'),
+    list: $('notes-list'), openBook: $('notes-open-book'), points: $('notes-points'),
     sheet: $('note-sheet'), sheetTitle: $('note-sheet-title'), sheetBody: $('note-sheet-body'),
     pad: $('ink-pad'), padTitle: $('ink-title'), canvas: $('ink-canvas'),
     padCancel: $('ink-cancel'), padUndo: $('ink-undo'), padClear: $('ink-clear'), padSave: $('ink-save'),
@@ -99,6 +109,8 @@ export function setupNotes(opts) {
   const urls = []; // object URLs to free when the page is drawn again
   let filesBusy = false;
   let filesError = null;
+  let kpRun = 0; // a new number each time Gemini is asked (or the sheet closes)
+  let kpDraft = null; // key points being checked: { bookId, items, noteCount, fresh, changed, info }
 
   // ---------- the note button in the reader ----------
 
@@ -120,11 +132,14 @@ export function setupNotes(opts) {
 
   function closeSheet() {
     stopRecorder(true);
+    kpRun++;
+    kpDraft = null;
     els.sheet.hidden = true;
     els.sheetBody.innerHTML = '';
   }
 
-  els.sheet.addEventListener('click', (e) => { if (e.target === els.sheet) closeSheet(); });
+  // Tapping outside the sheet closes it, but not while you are checking key points.
+  els.sheet.addEventListener('click', (e) => { if (e.target === els.sheet && !kpDraft) closeSheet(); });
 
   function openNoteMenu(bookId, page) {
     const count = progress.noteCount(bookId);
@@ -469,6 +484,7 @@ export function setupNotes(opts) {
     els.info.innerHTML = info.join('<br>');
 
     freeUrls();
+    renderPoints(bookId, notes);
     if (!notes.length) {
       els.list.innerHTML = '<p class="empty">No notes yet. While reading, tap the pencil at the top to add a note on that page.</p>';
       return;
@@ -488,7 +504,8 @@ export function setupNotes(opts) {
     for (const n of notes) if (n.type !== 'text') fillMedia(bookId, n);
   }
 
-  async function fillMedia(bookId, n) {
+  // A note's picture or recording: from this device, or from Drive (then kept here).
+  async function loadMedia(n) {
     let got = null;
     try { got = await getMedia(n.id); } catch (_) {}
     if (!got && n.mediaFileId && navigator.onLine && source.isConnected() && source.downloadNoteFile) {
@@ -498,6 +515,11 @@ export function setupNotes(opts) {
         got = { blob, mime: n.mime || blob.type };
       } catch (_) { got = null; }
     }
+    return got;
+  }
+
+  async function fillMedia(bookId, n) {
+    const got = await loadMedia(n);
     if (shownBook !== bookId) return;
     const box = els.list.querySelector(`[data-media="${CSS.escape(n.id)}"]`);
     if (!box) return;
@@ -562,6 +584,250 @@ export function setupNotes(opts) {
     };
   }
 
+  // ---------- Make my takeaways (version 9) ----------
+
+  function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
+
+  function renderPoints(bookId, notes) {
+    if (!els.points) return;
+    const kp = progress.points(bookId);
+    let html = '';
+    if (kp) {
+      const changedSince = notes.length !== (kp.noteCount || 0)
+        || notes.some((n) => (n.updatedAt || n.createdAt || 0) > (kp.savedAt || 0));
+      html = `
+        <div class="points-card">
+          <div class="points-head"><b>Key points</b><span class="note-meta">saved ${esc(fmtDate(kp.savedAt))}</span></div>
+          <ol class="points-list">${kp.items.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>
+          ${changedSince && notes.length ? '<p class="points-hint">Your notes have changed since these points were saved. Tap Make them again to include the changes.</p>' : ''}
+          <div class="sheet-row">
+            <button class="btn ghost center" type="button" data-kp="edit">Change points</button>
+            <button class="btn ghost center" type="button" data-kp="make">Make them again</button>
+          </div>
+        </div>`;
+    } else if (notes.length) {
+      html = `
+        <div class="points-card">
+          <button class="btn wide" type="button" data-kp="make">✨  Make my takeaways</button>
+          <p class="points-hint">Gemini reads your typed, handwritten and voice notes and picks 5 to 10 key points. You check them before they are saved.</p>
+        </div>`;
+    }
+    if (demo && notes.length && gemini && gemini.nextAnswer) {
+      const next = gemini.nextAnswer();
+      const opt = (k, label) => `<button class="link-btn${next === k ? ' on' : ''}" type="button" data-kp-next="${k}">${label}</button>`;
+      html += `<p class="points-hint preview-only">Preview only. Gemini's next answer: ${opt('normal', 'normal')} · ${opt('busy', 'busy')} · ${opt('limit', 'over the limit')}
+        <br><button class="link-btn" type="button" data-kp="file">See how the Takeaways file looks</button></p>`;
+    }
+    els.points.innerHTML = html;
+  }
+
+  if (els.points) els.points.addEventListener('click', (e) => {
+    if (!shownBook) return;
+    const next = e.target.closest('[data-kp-next]');
+    if (next && gemini && gemini.setNextAnswer) { gemini.setNextAnswer(next.dataset.kpNext); rerender(); return; }
+    const b = e.target.closest('[data-kp]');
+    if (!b) return;
+    const act = b.dataset.kp;
+    if (act === 'make') makeTakeaways(shownBook);
+    else if (act === 'edit') {
+      const kp = progress.points(shownBook);
+      if (kp) openEditor(shownBook, kp.items, '', kp.noteCount, false);
+    } else if (act === 'file') {
+      openSheet(`Takeaways - ${bookName(shownBook)}.txt`, `
+        <pre class="file-text">${esc(takeawaysText(bookName(shownBook), progress.notes(shownBook), progress.points(shownBook)))}</pre>
+        <button class="btn ghost wide center" type="button" data-n="close">Close</button>`);
+      els.sheetBody.onclick = (ev) => { if (ev.target.closest('[data-n]')) closeSheet(); };
+    }
+  });
+
+  function showNoKey() {
+    openSheet('Set up Gemini first', `
+      <p class="note-msg">Make my takeaways uses Google's Gemini with your own free key. It is the same key the video reader uses, and it stays only on this phone.</p>
+      <p class="note-msg">Tap Set up Gemini and follow the steps there. Then come back to this book's Takeaways page and tap Make my takeaways again.</p>
+      <button class="btn wide" type="button" data-n="setup">Set up Gemini (free)</button>
+      <button class="btn ghost wide center" type="button" data-n="close">Not now</button>`);
+    els.sheetBody.onclick = (e) => {
+      const b = e.target.closest('[data-n]');
+      if (!b) return;
+      closeSheet();
+      if (b.dataset.n === 'setup' && openGeminiSetup) openGeminiSetup();
+    };
+  }
+
+  function showProblem(bookId, msg, withSetup) {
+    openSheet('Make my takeaways', `
+      <p class="note-msg warn-msg">${esc(msg)}</p>
+      <button class="btn wide" type="button" data-n="retry">Retry</button>
+      ${withSetup ? '<button class="btn ghost wide" type="button" data-n="setup">Check my Gemini key</button>' : ''}
+      <button class="btn ghost wide center" type="button" data-n="close">Close</button>`);
+    els.sheetBody.onclick = (e) => {
+      const b = e.target.closest('[data-n]');
+      if (!b) return;
+      if (b.dataset.n === 'retry') { makeTakeaways(bookId); return; }
+      closeSheet();
+      if (b.dataset.n === 'setup' && openGeminiSetup) openGeminiSetup();
+    };
+  }
+
+  function explain(bookId, err) {
+    const kind = err && err.kind;
+    if (kind === 'nokey') { showNoKey(); return; }
+    if (kind === 'busy') showProblem(bookId, 'Gemini is busy right now. Your notes are safe. Wait a minute, then tap Retry.');
+    else if (kind === 'limit') showProblem(bookId, 'Gemini\'s free limit is used up for now. Your notes are safe. Try again in a few minutes, or tomorrow if you see this again.');
+    else if (kind === 'network') showProblem(bookId, 'Could not reach Gemini. Your notes are safe. Check the internet, then tap Retry.');
+    else if (kind === 'key') showProblem(bookId, `${(err && err.message) || 'Google did not accept your Gemini key.'} Your notes are safe.`, true);
+    else showProblem(bookId, `${(err && err.message) || 'Gemini did not answer.'} Your notes are safe. Tap Retry to try again.`);
+  }
+
+  function leftOutText(list) {
+    if (!list.length) return '';
+    const what = list.map((x) => `the ${x.n.type === 'ink' ? 'handwritten' : 'voice'} note on page ${x.n.page} (${x.why})`);
+    return ` Left out: ${what.join(', ')}.`;
+  }
+
+  // Asks Gemini for the key points of one book, then opens them for checking.
+  async function makeTakeaways(bookId) {
+    const notes = progress.notes(bookId);
+    if (!notes.length) { toast('Add some notes first. While reading, tap the pencil at the top.'); return; }
+    if (!gemini || !gemini.hasKey()) { showNoKey(); return; }
+    if (!demo && !navigator.onLine) { showProblem(bookId, 'No internet right now. Making takeaways needs internet. Your notes are safe on this device.'); return; }
+    openSheet('Make my takeaways', `
+      <p class="note-msg"><span class="spinner"></span> Gemini is reading your ${plural(notes.length, 'note')}. Pictures and recordings can take up to a minute…</p>
+      <button class="btn ghost wide center" type="button" data-n="cancel">Cancel</button>`);
+    els.sheetBody.onclick = (e) => { if (e.target.closest('[data-n="cancel"]')) closeSheet(); };
+    const run = ++kpRun;
+    const items = [];
+    const missing = [];
+    for (const n of notes) {
+      if (n.type === 'text') { if ((n.text || '').trim()) items.push({ page: n.page, type: 'text', text: n.text }); continue; }
+      const got = await loadMedia(n);
+      if (got && got.blob) items.push({ page: n.page, type: n.type, blob: got.blob, mime: got.mime || n.mime });
+      else missing.push({ n, why: n.mediaFileId ? 'needs internet to fetch it' : 'still on your other device' });
+    }
+    if (run !== kpRun) return;
+    if (!items.length) { showProblem(bookId, `The app could not open any of these notes.${leftOutText(missing)}`); return; }
+    let res;
+    try {
+      res = await gemini.keyPoints(bookName(bookId), items);
+    } catch (err) {
+      if (run !== kpRun) return;
+      explain(bookId, err);
+      return;
+    }
+    if (run !== kpRun) return;
+    const left = [...missing, ...(res.leftOut || []).map((n) => ({ n, why: 'too big to send' }))];
+    const info = `Gemini read ${plural(res.sent || items.length, 'note')}.${leftOutText(left)}`;
+    openEditor(bookId, res.points, info, notes.length, true);
+  }
+
+  // The key points, ready to change, delete or add to, before saving.
+  function openEditor(bookId, items, info, noteCount, fresh) {
+    kpDraft = { bookId, items: items.slice(), noteCount, fresh, changed: false, info };
+    drawEditor();
+  }
+
+  function readDraft() {
+    if (!kpDraft) return;
+    els.sheetBody.querySelectorAll('textarea[data-i]').forEach((ta) => { kpDraft.items[Number(ta.dataset.i)] = ta.value; });
+  }
+
+  function drawEditor(focusLast) {
+    const d = kpDraft;
+    openSheet(`Key points · ${bookName(d.bookId)}`, `
+      ${d.info ? `<p class="note-msg">${esc(d.info)}</p>` : ''}
+      <p class="note-msg">Change, delete or add points, then tap Save points.</p>
+      <div class="points-edit">${d.items.map((t, i) => `
+        <div class="point-row">
+          <span class="point-num">${i + 1}</span>
+          <textarea class="point-text" rows="2" data-i="${i}" aria-label="Point ${i + 1}">${esc(t)}</textarea>
+          <button class="more" type="button" data-pdel="${i}" aria-label="Delete point ${i + 1}" title="Delete this point">✕</button>
+        </div>`).join('') || '<p class="note-msg">No points left. Add one, or save to remove the key points.</p>'}</div>
+      <button class="btn ghost wide center" type="button" data-n="add">+  Add a point</button>
+      <div class="sheet-row">
+        <button class="btn ghost center" type="button" data-n="cancel">Cancel</button>
+        <button class="btn" type="button" data-n="save">Save points</button>
+      </div>`);
+    if (focusLast) {
+      const all = els.sheetBody.querySelectorAll('textarea[data-i]');
+      if (all.length) setTimeout(() => all[all.length - 1].focus(), 50);
+    }
+    els.sheetBody.oninput = () => { if (kpDraft) kpDraft.changed = true; };
+    els.sheetBody.onclick = (e) => {
+      if (!kpDraft) return;
+      const del = e.target.closest('[data-pdel]');
+      if (del) { readDraft(); kpDraft.items.splice(Number(del.dataset.pdel), 1); kpDraft.changed = true; drawEditor(); return; }
+      const b = e.target.closest('[data-n]');
+      if (!b) return;
+      const act = b.dataset.n;
+      if (act === 'add') { readDraft(); kpDraft.items.push(''); kpDraft.changed = true; drawEditor(true); return; }
+      if (act === 'cancel') {
+        readDraft();
+        if (!kpDraft.fresh && !kpDraft.changed) { closeSheet(); return; }
+        askDraft(kpDraft.fresh ? 'Throw away these new key points?' : 'Throw away your changes?',
+          kpDraft.fresh ? 'Your notes and any key points you saved before stay as they are.' : 'The key points you saved before stay as they are.',
+          'Throw away', () => closeSheet());
+        return;
+      }
+      if (act === 'save') {
+        readDraft();
+        const clean = kpDraft.items.map((t) => String(t || '').trim()).filter(Boolean);
+        const { bookId, noteCount } = kpDraft;
+        if (!clean.length) {
+          if (!progress.points(bookId)) { toast('Add at least one point, or tap Cancel.'); return; }
+          askDraft('Remove the key points?', 'They come off the Takeaways page and file. Your notes stay as they are.', 'Remove', () => {
+            progress.savePoints(bookId, [], noteCount);
+            closeSheet();
+            toast('Key points removed.');
+            rerender();
+          });
+          return;
+        }
+        progress.savePoints(bookId, clean, noteCount);
+        closeSheet();
+        toast(demo ? 'Key points saved.' : 'Key points saved. They go at the top of the Takeaways file in your Drive.', 5000);
+        rerender();
+      }
+    };
+  }
+
+  // A question inside the sheet (the phone's pop-up boxes are not used here).
+  // "Go back" returns to the points exactly as they were.
+  function askDraft(title, msg, yesLabel, onYes) {
+    openSheet(title, `
+      <p class="note-msg">${esc(msg)}</p>
+      <div class="sheet-row">
+        <button class="btn ghost center" type="button" data-n="back">Go back</button>
+        <button class="btn danger-solid" type="button" data-n="yes">${esc(yesLabel)}</button>
+      </div>`);
+    els.sheetBody.onclick = (e) => {
+      const b = e.target.closest('[data-n]');
+      if (!b || !kpDraft) return;
+      if (b.dataset.n === 'yes') onYes();
+      else drawEditor();
+    };
+  }
+
+  // After "Mark as done": offer to make the key points.
+  function offerAfterDone(bookId) {
+    const count = progress.noteCount(bookId);
+    if (!count) return false;
+    const has = !!progress.points(bookId);
+    openSheet('Make your takeaways?', `
+      <p class="note-msg">${has
+        ? `You already have key points for this book. Make them again from all ${plural(count, 'note')}?`
+        : `Gemini can turn your ${plural(count, 'note')} on this book into 5 to 10 key points. You check them before they are saved.`}</p>
+      <button class="btn wide" type="button" data-n="make">${has ? 'Make them again' : 'Make my takeaways'}</button>
+      <button class="btn ghost wide center" type="button" data-n="later">Not now</button>`);
+    els.sheetBody.onclick = (e) => {
+      const b = e.target.closest('[data-n]');
+      if (!b) return;
+      closeSheet();
+      if (b.dataset.n === 'make') { showTakeawaysScreen(bookId); makeTakeaways(bookId); }
+      else toast('You can make them any time on the book\'s Takeaways page.');
+    };
+    return true;
+  }
+
   // ---------- copying pictures, recordings and Takeaways files to Drive ----------
 
   async function syncFiles() {
@@ -593,7 +859,7 @@ export function setupNotes(opts) {
         // The readable Takeaways file, written again when the notes change.
         const live = progress.notes(bookId);
         if (live.some((n) => n.type !== 'text' && !n.fileName)) continue; // wait for uploads
-        const text = takeawaysText(name, live);
+        const text = takeawaysText(name, live, progress.points(bookId));
         const sig = signature(text);
         const written = readJson(TAKE_KEY, {});
         if (written[bookId] === sig) continue;
@@ -615,7 +881,7 @@ export function setupNotes(opts) {
   }
 
   return {
-    mountButton, show, hide, isOpen, rerender, syncFiles, closeSheet,
+    mountButton, show, hide, isOpen, rerender, syncFiles, closeSheet, offerAfterDone, makeTakeaways,
     sheetOpen: () => !els.sheet.hidden,
     padOpen: () => !els.pad.hidden,
     currentBook: () => shownBook,

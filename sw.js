@@ -1,6 +1,6 @@
 // Keeps the app working without internet.
 // When you change any file, raise CACHE here AND APP_VERSION in config.js (same number).
-const CACHE = 'books-v8';
+const CACHE = 'books-v9';
 // Shared PDFs wait here until the app saves them to Drive (not cleared by updates).
 const SHARES = 'book-shares';
 
