@@ -874,6 +874,7 @@ async function showReader(id) {
   if (notesUi) notesUi.hide();
   if (adding) adding.hide();
   els.reader.hidden = false;
+  updateWakeLock();
   setBars(true);
   window.scrollTo(0, 0);
   current.id = id;
@@ -966,9 +967,51 @@ function leaveReader() {
   current.keepPlace = null;
   setBars(true);
   els.reader.hidden = true;
+  updateWakeLock();
   if (view) view.close();
   showMsg('');
   progress.sync();
+}
+
+// ---------- keep the screen on while reading (version 10) ----------
+// While a book is open the app asks the phone not to switch the screen off.
+// The phone drops this when the app goes to the background, so it is asked for
+// again when you come back. Everywhere else the normal screen timeout applies.
+const WAKE_KEY = `${KEY_PREFIX}.keepScreenOn`;
+let wakeLock = null;
+let wakeAsking = false;
+
+function keepScreenOnWanted() { return localStorage.getItem(WAKE_KEY) !== 'off'; }
+function wakeSupported() { return 'wakeLock' in navigator && typeof navigator.wakeLock.request === 'function'; }
+function wakeLockShouldBeOn() {
+  return readerOpen() && keepScreenOnWanted() && document.visibilityState === 'visible';
+}
+
+async function updateWakeLock() {
+  if (!wakeSupported()) return;
+  if (wakeLockShouldBeOn()) {
+    if (wakeLock || wakeAsking) return;
+    wakeAsking = true;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+      wakeLock = lock;
+    } catch (_) { /* refused (battery saver, etc.); the screen just uses its normal timeout */ }
+    wakeAsking = false;
+    if (!wakeLockShouldBeOn()) updateWakeLock(); // the book was closed while asking
+  } else if (wakeLock) {
+    const lock = wakeLock;
+    wakeLock = null;
+    try { await lock.release(); } catch (_) { /* already gone */ }
+  }
+}
+
+function toggleKeepScreenOn() {
+  localStorage.setItem(WAKE_KEY, keepScreenOnWanted() ? 'off' : 'on');
+  updateWakeLock();
+  toast(keepScreenOnWanted()
+    ? 'The screen will stay on while a book is open.'
+    : 'The screen will now switch off as usual while reading.');
 }
 
 function route() {
@@ -985,6 +1028,7 @@ function openReaderSheet() {
   els.sheetActions.innerHTML = `
     <button class="btn ghost wide" type="button" data-ract="notes">${nc ? `Notes and takeaways (${nc})` : 'Notes and takeaways'}</button>
     <button class="btn ghost wide" type="button" data-ract="unlist">Remove from my reading list</button>
+    ${wakeSupported() ? `<button class="btn ghost wide" type="button" data-ract="wake">Keep screen on: ${keepScreenOnWanted() ? 'On' : 'Off'}</button>` : ''}
     ${isReadBook(progress.get(id)) ? '<button class="btn ghost wide" type="button" data-ract="unread">Remove from Read books</button>' : ''}`;
   els.sheet.hidden = false;
 }
@@ -1013,6 +1057,7 @@ els.sheetActions.addEventListener('click', (e) => {
   if (r.dataset.ract === 'notes') nav(`#/notes/${encodeURIComponent(id)}`);
   else if (r.dataset.ract === 'unlist') { removeFromList(id); goHomeAll(); }
   else if (r.dataset.ract === 'unread') { removeFromRead(id); updateDoneButton(); }
+  else if (r.dataset.ract === 'wake') toggleKeepScreenOn();
 });
 els.readerMore.addEventListener('click', openReaderSheet);
 els.backToPlace.addEventListener('click', () => { if (current.keepPlace) goTo(current.keepPlace); });
@@ -1163,6 +1208,7 @@ els.readInfo.addEventListener('click', (e) => {
 window.addEventListener('offline', renderHome);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') progress.sync();
+  updateWakeLock();
 });
 setInterval(() => { if (!readerOpen()) renderHome(); }, 60 * 1000); // keeps "read 5 min ago" fresh
 

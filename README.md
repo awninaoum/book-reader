@@ -52,6 +52,13 @@ kept in the app (synced with the notes) and written at the top of
 app explains how to add one; if Gemini is busy or over its free limit, it says
 so and offers Retry. Nothing is saved until you tap Save points.
 
+Version 10: the screen stays on while a book is open (the phone's Screen Wake
+Lock), however long you stay on one page. On My books and the other screens the
+phone uses its normal screen timeout again. The phone drops the lock when you
+leave the app, so it is asked for again when you come back to the book. To turn
+it off, tap ⋯ in the reader and "Keep screen on: On" (saved on that phone). If
+the browser does not support it, nothing changes and the option is not shown.
+
 ## Files
 - index.html, styles.css: the screens
 - app.js: what the screens do

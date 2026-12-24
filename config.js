@@ -2,7 +2,7 @@
 // When you change any file, raise APP_VERSION here AND CACHE in sw.js (same number),
 // so phones pick up the new version.
 
-export const APP_VERSION = '9';
+export const APP_VERSION = '10';
 
 // Google sign-in (public value, safe to keep in the code; it is not a secret).
 export const CLIENT_ID =
